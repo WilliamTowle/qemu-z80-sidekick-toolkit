@@ -1,0 +1,397 @@
+diff -Nuraw qemu-0.12.4+preview-cpu/Makefile qemu-0.12.4+skel-181121/Makefile
+--- qemu-0.12.4+preview-cpu/Makefile	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+skel-181121/Makefile	2026-12-19 15:13:02.306543458 +0000
+@@ -283,6 +283,7 @@
+ pxe-rtl8139.bin pxe-virtio.bin \
+ bamboo.dtb petalogix-s3adsp1800.dtb \
+ multiboot.bin linuxboot.bin
++# [WmT] zx-rom.bin was here
+ else
+ BLOBS=
+ endif
+@@ -403,6 +404,7 @@
+ 	$(bindir)/qemu-system-sh4 \
+ 	$(bindir)/qemu-system-sh4eb \
+ 	$(bindir)/qemu-system-sparc \
++	$(bindir)/qemu-system-z80 \
+ 	$(bindir)/qemu-i386 \
+ 	$(bindir)/qemu-x86_64 \
+ 	$(bindir)/qemu-alpha \
+diff -Nuraw qemu-0.12.4+preview-cpu/Makefile.target qemu-0.12.4+skel-181121/Makefile.target
+--- qemu-0.12.4+preview-cpu/Makefile.target	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+skel-181121/Makefile.target	2026-12-19 15:13:02.310543460 +0000
+@@ -63,6 +63,8 @@
+ libobj-$(CONFIG_S390_DIS) += s390-dis.o
+ libobj-$(CONFIG_SH4_DIS) += sh4-dis.o
+ libobj-$(CONFIG_SPARC_DIS) += sparc-dis.o
++# [WmT] originally added to $LIBOBJS in "Z80 target with ZX Spectrum emulation"
++libobj-$(CONFIG_Z80_DIS) += z80-dis.o
+ 
+ # libqemu
+ 
+@@ -295,6 +297,17 @@
+ 
+ obj-s390x-y = s390-virtio-bus.o s390-virtio.o
+ 
++# [WmT] generic hardware support for Z80 platforms
++## Need i8259.o for {irq|pic}_info symbols
++obj-z80-y = i8259.o
++## dma.o originally with zx_{spectrum|keyboard|video}.o; not required
++## Unclear if serial.o also important/useful
++#obj-z80-y = dma.o
++#obj-z80-y = serial.o
++# [WmT] machine-specific
++obj-z80-y += zaphod.o
++# [WmT] -lspectrum for TARGET_BASE_ARCH 'z80' and CONFIG_LIBSPECTRUM
++
+ main.o vl.o: QEMU_CFLAGS+=$(GPROF_CFLAGS)
+ 
+ vl.o: QEMU_CFLAGS+=$(SDL_CFLAGS)
+diff -Nuraw qemu-0.12.4+preview-cpu/configure qemu-0.12.4+skel-181121/configure
+--- qemu-0.12.4+preview-cpu/configure	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+skel-181121/configure	2026-12-19 15:13:02.310543460 +0000
+@@ -807,6 +807,7 @@
+ sh4eb-softmmu \
+ sparc-softmmu \
+ sparc64-softmmu \
++z80-softmmu \
+ "
+     fi
+ # the following are Linux specific
+@@ -2380,6 +2381,13 @@
+   s390x)
+     target_phys_bits=64
+   ;;
++  z80)
++    #echo "TARGET_ARCH=z80" >> $config_mak              ## [WmT] obsolete?
++    #echo "CONFIG_DYNGEN_OP=yes" >> $config_mak         ## [WmT] obsolete?
++    #echo "#define TARGET_ARCH \"z80\"" >> $config_h    ## [WmT] obsolete?
++    #echo "#define TARGET_Z80 1" >> $config_h           ## [WmT] obsolete?
++    target_phys_bits=32
++  ;;
+   *)
+     echo "Unsupported target CPU"
+     exit 1
+@@ -2527,6 +2535,9 @@
+   sparc*)
+     echo "CONFIG_SPARC_DIS=y"  >> $config_target_mak
+   ;;
++  z80*)
++    echo "CONFIG_Z80_DIS=y"  >> $config_target_mak
++  ;;
+   esac
+ done
+ 
+diff -Nuraw qemu-0.12.4+preview-cpu/cpu-exec.c qemu-0.12.4+skel-181121/cpu-exec.c
+--- qemu-0.12.4+preview-cpu/cpu-exec.c	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+skel-181121/cpu-exec.c	2026-12-19 15:13:02.310543460 +0000
+@@ -252,6 +252,7 @@
+ #elif defined(TARGET_SH4)
+ #elif defined(TARGET_CRIS)
+ #elif defined(TARGET_S390X)
++#elif defined(TARGET_Z80)
+     /* XXXXX */
+ #else
+ #error unsupported target CPU
+@@ -319,6 +320,8 @@
+                     do_interrupt(env);
+ #elif defined(TARGET_M68K)
+                     do_interrupt(0);
++#elif defined(TARGET_Z80)
++                    do_interrupt(env);
+ #endif
+ #endif
+                 }
+@@ -528,6 +531,12 @@
+                         do_interrupt(1);
+                         next_tb = 0;
+                     }
++#elif defined(TARGET_Z80)
++                    if (interrupt_request & CPU_INTERRUPT_HARD) {
++			env->interrupt_request &= ~CPU_INTERRUPT_HARD;
++                        /* TODO: Add support for NMIs */
++                        do_interrupt(env);
++                    }
+ #endif
+                    /* Don't use the cached interupt_request value,
+                       do_interrupt may have updated the EXITTB flag. */
+@@ -573,6 +582,8 @@
+                     log_cpu_state(env, 0);
+ #elif defined(TARGET_CRIS)
+                     log_cpu_state(env, 0);
++#elif defined(TARGET_Z80)
++                    log_cpu_state(env, 0);
+ #else
+ #error unsupported target CPU
+ #endif
+@@ -677,6 +688,7 @@
+ #elif defined(TARGET_ALPHA)
+ #elif defined(TARGET_CRIS)
+ #elif defined(TARGET_S390X)
++#elif defined(TARGET_Z80)
+     /* XXXXX */
+ #else
+ #error unsupported target CPU
+diff -Nuraw qemu-0.12.4+preview-cpu/default-configs/z80-softmmu.mak qemu-0.12.4+skel-181121/default-configs/z80-softmmu.mak
+--- qemu-0.12.4+preview-cpu/default-configs/z80-softmmu.mak	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+skel-181121/default-configs/z80-softmmu.mak	2026-12-19 15:13:02.310543460 +0000
+@@ -0,0 +1 @@
++# Default configuration for i386-softmmu
+diff -Nuraw qemu-0.12.4+preview-cpu/dis-asm.h qemu-0.12.4+skel-181121/dis-asm.h
+--- qemu-0.12.4+preview-cpu/dis-asm.h	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+skel-181121/dis-asm.h	2026-12-19 15:13:02.310543460 +0000
+@@ -401,6 +401,8 @@
+ extern int print_insn_s390		(bfd_vma, disassemble_info*);
+ extern int print_insn_crisv32           (bfd_vma, disassemble_info*);
+ extern int print_insn_microblaze        (bfd_vma, disassemble_info*);
++//extern int print_insn_z80		PARAMS ((bfd_vma, disassemble_info*));
++extern int print_insn_z80		(bfd_vma, disassemble_info*);
+ 
+ #if 0
+ /* Fetch the disassembler for a given BFD, if that support is available.  */
+diff -Nuraw qemu-0.12.4+preview-cpu/disas.c qemu-0.12.4+skel-181121/disas.c
+--- qemu-0.12.4+preview-cpu/disas.c	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+skel-181121/disas.c	2026-12-19 15:13:02.310543460 +0000
+@@ -198,6 +198,8 @@
+ #elif defined(TARGET_MICROBLAZE)
+     disasm_info.mach = bfd_arch_microblaze;
+     print_insn = print_insn_microblaze;
++#elif defined(TARGET_Z80)
++    print_insn = print_insn_z80;
+ #else
+     fprintf(out, "0x" TARGET_FMT_lx
+ 	    ": Asm output not supported on this arch\n", code);
+@@ -278,6 +280,8 @@
+     print_insn = print_insn_s390;
+ #elif defined(__hppa__)
+     print_insn = print_insn_hppa;
++#elif defined(TARGET_Z80)	/* TODO: is this right?? */
++    print_insn = print_insn_z80;
+ #else
+     fprintf(out, "0x%lx: Asm output not supported on this arch\n",
+ 	    (long) code);
+@@ -396,6 +400,8 @@
+ #elif defined(TARGET_SH4)
+     disasm_info.mach = bfd_mach_sh4;
+     print_insn = print_insn_sh;
++#elif defined(TARGET_Z80)
++    print_insn = print_insn_z80;
+ #else
+     monitor_printf(mon, "0x" TARGET_FMT_lx
+                    ": Asm output not supported on this arch\n", pc);
+diff -Nuraw qemu-0.12.4+preview-cpu/hw/zaphod.c qemu-0.12.4+skel-181121/hw/zaphod.c
+--- qemu-0.12.4+preview-cpu/hw/zaphod.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+skel-181121/hw/zaphod.c	2026-12-19 15:13:02.310543460 +0000
+@@ -0,0 +1,107 @@
++/* Skeleton Z80 machine for QEmu */
++/* Wm. Towle c. 2013-2018 */
++
++#ifdef ZAPHOD_DEBUG
++#include <stdio.h>
++#endif
++#include <stdlib.h>
++
++#include "sysemu.h"		/* bios_name and other externs */
++#include "hw/boards.h"		/* QEmuMachine */
++#include "hw/hw.h"
++#include "hw/isa.h"
++#include "hw/loader.h"
++
++#include "hw/zaphod.h"
++
++typedef struct {
++	CPUState		*cpu;
++	ram_addr_t		ram_handle;
++} ZaphodState;
++
++static CPUState* zaphod_new_cpu(const char *cpu_model)
++{
++  CPUState	*cpu;
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s() { initialising 'z80' CPU }\n", __func__);
++#endif
++
++	if (!cpu_model)
++	{
++	    cpu_model= "z80";
++	}
++	cpu= cpu_init(cpu_model);
++	if (!cpu)
++	{
++	    hw_error("Unable to find CPU definition '%s'\n", cpu_model);
++	}
++
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s(): Initialising 'z80' CPU\n", __func__);
++#endif
++  return cpu;
++}
++
++static void zaphod_init(ram_addr_t ram_size,
++                               const char *boot_device,
++                               const char *kernel_filename,
++                               const char *kernel_cmdline,
++                               const char *initrd_filename,
++                               const char *cpu_model)
++{
++  ZaphodState	*zs= qemu_mallocz(sizeof(ZaphodState));
++
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s(): Initialise CPU and RAM...\n", __func__);
++#endif
++
++	/*  allocate CPU and attach some RAM  */
++	zs->cpu= zaphod_new_cpu(cpu_model);
++	zs->ram_handle= qemu_ram_alloc(ZAPHOD_RAM_SIZE);
++	cpu_register_physical_memory(0, ZAPHOD_RAM_SIZE,
++					zs->ram_handle | IO_MEM_RAM);
++
++	if (!kernel_filename || !kernel_filename[0])
++	{
++	    hw_error("zaphod_init(): No code to run\n");
++	}
++	else
++	{
++	  int	kernel_size;
++	    kernel_size= get_image_size(kernel_filename);
++	    if (kernel_size == -1)
++	    {
++		hw_error("zaphod_init(): Unexpected kernel_size - is file missing?\n");
++	    }
++	    load_image_targphys(kernel_filename, 0, kernel_size);
++#ifdef ZAPHOD_DEBUG
++	    fprintf(stderr, "INFO: %s(): Kernel size %d bytes\n", __func__, kernel_size);
++#endif
++	}
++
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++
++static QEMUMachine zaphod_machine= {
++	.name=	"zaphod",
++	.desc=	"Zaphod 1",
++	.init=	zaphod_init,
++	.is_default = 1		/* needed? */
++};
++
++static void zaphod_machine_init(void)
++{
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s() { calling qemu_register_machine() }\n", __func__);
++#endif
++
++	qemu_register_machine(&zaphod_machine);
++
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++
++machine_init(zaphod_machine_init);
+diff -Nuraw qemu-0.12.4+preview-cpu/hw/zaphod.h qemu-0.12.4+skel-181121/hw/zaphod.h
+--- qemu-0.12.4+preview-cpu/hw/zaphod.h	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+skel-181121/hw/zaphod.h	2026-12-19 15:13:02.310543460 +0000
+@@ -0,0 +1,14 @@
++/* Skeleton Z80 machine for QEmu */
++/* Wm. Towle c. 2013-2018 */
++
++#ifndef _ZAPHOD_H_
++#define _ZAPHOD_H_
++
++/* "Zaphod" Z80 machine family */
++
++#define ZAPHOD_DEBUG	1	/* WARNING: uses fprintf() */
++
++/* ZAPHOD_RAM_SIZE: maximum for a Z80 is 64K */
++#define	ZAPHOD_RAM_SIZE	(64 * 1024)
++
++#endif	/*  _ZAPHOD_H_  */
+diff -Nuraw qemu-0.12.4+preview-cpu/target-z80/cpu.h qemu-0.12.4+skel-181121/target-z80/cpu.h
+--- qemu-0.12.4+preview-cpu/target-z80/cpu.h	2009-09-27 11:54:06.000000000 +0000
++++ qemu-0.12.4+skel-181121/target-z80/cpu.h	2026-12-19 15:13:02.310543460 +0000
+@@ -60,8 +60,8 @@
+ #define R_BCX   12
+ #define R_DEX   13
+ #define R_HLX   14
+-
+-#define CPU_NB_REGS 15
++#define R_PC    15 // LLL: this didn't exist in the original z80 qemu target
++#define CPU_NB_REGS 16
+ 
+ /* flags masks */
+ #define CC_C   	0x0001
+diff -Nuraw qemu-0.12.4+preview-cpu/target-z80/op_helper.c qemu-0.12.4+skel-181121/target-z80/op_helper.c
+--- qemu-0.12.4+preview-cpu/target-z80/op_helper.c	2009-09-27 11:54:06.000000000 +0000
++++ qemu-0.12.4+skel-181121/target-z80/op_helper.c	2026-12-19 15:13:02.310543460 +0000
+@@ -178,14 +178,17 @@
+ 
+ void HELPER(in_T0_im)(uint32_t val)
+ {
+-    T0 = cpu_inb(env, (A << 8) | val);
++    ////    T0 = cpu_inb(env, (A << 8) | val);
++    //T0 = cpu_inb(env, val);
++    T0 = cpu_inb(val);	/* TODO: 'val' should have type pio_addr_t */
+ }
+ 
+ void HELPER(in_T0_bc_cc)(void)
+ {
+     int sf, zf, pf;
+ 
+-    T0 = cpu_inb(env, BC);
++    //T0 = cpu_inb(env, BC);
++    T0 = cpu_inb(BC);	/* TODO: 'BC' should have type pio_addr_t */
+ 
+     sf = (T0 & 0x80) ? CC_S : 0;
+     zf = T0 ? 0 : CC_Z;
+@@ -195,12 +198,15 @@
+ 
+ void HELPER(out_T0_im)(uint32_t val)
+ {
+-    cpu_outb(env, (A << 8) | val, T0);
++    //// cpu_outb(env, (A << 8) | val, T0);
++    //cpu_outb(env, val, T0);
++    cpu_outb(val, T0);		/* TODO: 'val' should have type pio_addr_t */
+ }
+ 
+ void HELPER(out_T0_bc)(void)
+ {
+-    cpu_outb(env, BC, T0);
++    //cpu_outb(env, BC, T0);
++    cpu_outb(BC, T0);		/* TODO: 'BC' should have type pio_addr_t */
+ }
+ 
+ /* Misc */
+@@ -236,7 +242,7 @@
+     (!!((~(op1 ^ op2) & (op1 ^ res)) >> (size - 1)))
+ 
+ #define signed_overflow_sub(op1, op2, res, size) \
+-    (!!(((op1 ^ op2) & (op1 ^ res)) >> (size - 1)))
++    (!!((((1 << size) - 1) & ((op1 ^ op2) & (op1 ^ res))) >> (size - 1)))
+ 
+ void HELPER(add_cc)(void)
+ {
+diff -Nuraw qemu-0.12.4+preview-cpu/target-z80/translate.c qemu-0.12.4+skel-181121/target-z80/translate.c
+--- qemu-0.12.4+preview-cpu/target-z80/translate.c	2009-09-27 11:54:06.000000000 +0000
++++ qemu-0.12.4+skel-181121/target-z80/translate.c	2026-12-19 15:13:02.310543460 +0000
+@@ -34,6 +34,8 @@
+ #define GEN_HELPER 1
+ #include "helper.h"
+ 
++#include "qemu-queue.h"
++
+ #define PREFIX_CB  0x01
+ #define PREFIX_DD  0x02
+ #define PREFIX_ED  0x04
+@@ -1731,8 +1733,8 @@
+ 
+     gen_icount_start();
+     for (;;) {
+-        if (unlikely(!TAILQ_EMPTY(&env->breakpoints))) {
+-            TAILQ_FOREACH(bp, &env->breakpoints, entry) {
++        if (unlikely(!QTAILQ_EMPTY(&env->breakpoints))) {
++            QTAILQ_FOREACH(bp, &env->breakpoints, entry) {
+                 if (bp->pc == pc_ptr) {
+                     gen_debug(dc, pc_ptr - dc->cs_base);
+                     break;

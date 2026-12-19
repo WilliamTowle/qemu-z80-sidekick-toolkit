@@ -1,0 +1,1092 @@
+diff -Nuraw qemu-0.12.4+skel-181121/Makefile.target qemu-0.12.4+s181023+f200725+/Makefile.target
+--- qemu-0.12.4+skel-181121/Makefile.target	2026-12-19 15:13:02.310543460 +0000
++++ qemu-0.12.4+s181023+f200725+/Makefile.target	2026-12-19 16:07:04.834846845 +0000
+@@ -305,7 +305,7 @@
+ #obj-z80-y = dma.o
+ #obj-z80-y = serial.o
+ # [WmT] machine-specific
+-obj-z80-y += zaphod.o
++obj-z80-y += zaphod.o zaphod_console.o zaphod_screen.o zaphod_serial.o
+ # [WmT] -lspectrum for TARGET_BASE_ARCH 'z80' and CONFIG_LIBSPECTRUM
+ 
+ main.o vl.o: QEMU_CFLAGS+=$(GPROF_CFLAGS)
+diff -Nuraw qemu-0.12.4+skel-181121/hw/zaphod.c qemu-0.12.4+s181023+f200725+/hw/zaphod.c
+--- qemu-0.12.4+skel-181121/hw/zaphod.c	2026-12-19 15:13:02.310543460 +0000
++++ qemu-0.12.4+s181023+f200725+/hw/zaphod.c	2026-12-19 15:26:42.141687705 +0000
+@@ -1,5 +1,7 @@
+-/* Skeleton Z80 machine for QEmu */
+-/* Wm. Towle c. 2013-2018 */
++/* "Zaphod" Z80 machine family for QEmu */
++/* Wm. Towle c. 2013-2020 */
++
++#include "hw/zaphod.h"		/* for configuration */
+ 
+ #ifdef ZAPHOD_DEBUG
+ #include <stdio.h>
+@@ -7,23 +9,140 @@
+ #include <stdlib.h>
+ 
+ #include "sysemu.h"		/* bios_name and other externs */
+-#include "hw/boards.h"		/* QEmuMachine */
++#include "hw/boards.h"		/* emulator datatypes */
+ #include "hw/hw.h"
+ #include "hw/isa.h"
+ #include "hw/loader.h"
+ 
+-#include "hw/zaphod.h"
+ 
+-typedef struct {
+-	CPUState		*cpu;
+-	ram_addr_t		ram_handle;
+-} ZaphodState;
++/* Machine configuration */
++#define ZAPHOD_RAM_SIZE		ZAPHOD_MAX_RAMTOP
++
++
++/*  Zaphod-1 has a "medium-res two-colour 24x80 screen" and its
++ *  console responds with "An IN from port 0 will respond with the
++ *  ASCII code of the last key pressed, or 0 if none available. An
++ *  OUT to port 1 will display the appropriate character on the
++ *  console screen". The documented intention is to have the screen
++ *  support VT52 escape sequences, but for temporary:
++ *	ESC 0     - clears the console screen
++ *	ESC 1 x y - moves the cursor position to x,y
++ *	ESC 2     - clears to end of line from the current position
++ */
++
++#ifdef ZAPHOD_HAS_MACHINESPEC
++#define	ZAPHOD_SPEC_DEVEL	0	/* misc config */
++#define ZAPHOD_SPEC_ZAPHODPB	1	/* Phil Brown */
++#endif	/* ZAPHOD_HAS_MACHINESPEC */
++
++#ifdef ZAPHOD_HAS_IOPORTS
++static uint32_t zaphod_io_read(void *opaque, uint32_t addr)
++{
++  ZaphodState	*zs= (ZaphodState *)opaque;
++  int		value;
++//#ifdef ZAPHOD_DEBUG
++//	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++////;fprintf(stderr, "*** IN (%s) with inkey value %d ***\n", __func__, value);
++//#endif
++	switch (addr)
++	{
++	case 0x00:		/* Zaphod: STDIN */
++		value= zs->console->cs_inkey;
++		zs->console->cs_inkey= 0;
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++		if (zs->console->rxint_irq)
++		    qemu_irq_lower(*zs->console->rxint_irq);
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++		return value;
++#ifdef ZAPHOD_HAS_SERIALIO
++	case 0x80:		/* read mc6850 PortStatus */
++		value= (zs->console->cs_inkey)? 0x01 : 0; /* RxDataReady */
++		value|= 0x02;		/* TxDataEmpty (always) */
++		value|= 0x04;		/* DTD [Data Carrier Detect] */
++		value|= 0x08;		/* CTS [Clear to Send] */
++			/* FrameErr|Overrun|ParityErr|IrqReq not emulated */
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: %s() read mc6850 PortStatus (port 0x%02x) -> status %02x\n", __func__, addr, value);
++#endif
++		return value;
++	case 0x81:		/* read mc6850 RxData */
++		value= zs->console->cs_inkey;
++		zs->console->cs_inkey= 0;
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++		if (zs->console->rxint_irq)
++		    qemu_irq_lower(*zs->console->rxint_irq);
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: %s() read mc6850 RXData (port 0x%02x) -> ch-value %d\n", __func__, addr, value);
++#endif
++		//return value;
++		return value? value : 0xff;
++#endif	/* ZAPHOD_HAS_SERIALIO */
++	default:
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: %s() Unexpected read, with port=%d\n", __func__, addr);
++#endif
++		return 0x00;
++	}
++//#ifdef ZAPHOD_DEBUG
++//	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++//#endif
++}
++
++static void zaphod_io_write(void *opaque, uint32_t addr, uint32_t value)
++{
++  ZaphodState	*zs= (ZaphodState *)opaque;
++
++	switch (addr)
++	{
++	case 0x01:		/* Zaphod: STDOUT */
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++	/* TODO: how to manage/display text in non-GUI mode? */
++#ifdef ZAPHOD_DEBUG
++;fprintf(stderr, "%s: character value: %d\n", __func__, value);
++#endif
++#ifdef ZAPHOD_CONSOLE_PSEUDO_CURPOS /* forcibly show capitals */
++	    zaphod_consolegui_putchar(zs->console, toupper(value & 0xff));
++#else
++	    zaphod_consolegui_putchar(zs->console, value & 0xff);
++#endif
++#endif	/* ZAPHOD_HAS_CONSOLEGUI */
++#ifdef ZAPHOD_HAS_SERIALIO
++	    zaphod_serio_putchar(/*zs->console, */value & 0xff);
++#endif
++	    break;
++#ifdef ZAPHOD_HAS_SERIALIO
++	case 0x80:		/* write -> mc6850 PortControl */
++		/* ignore since baud rate change etc. not emulated? */
++#ifdef ZAPHOD_DEBUG
++		fprintf(stderr, "DEBUG: %s() write m6850 PortControl (port 0x%02x) <- value %d\n", __func__, addr, value);
++#endif
++		break;
++	case 0x81:		/* write -> mc6850 TxData */
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: %s() write mc6850 TxData (port 0x%02x) -> ch-value=%d\n", __func__, addr, value);
++#endif
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++		zaphod_consolegui_putchar(zs->console, toupper(value & 0xff));
++#endif
++		zaphod_serio_putchar(/*zs->console, */value & 0xff);
++		break;
++#endif	/* ZAPHOD_HAS_SERIALIO */
++	default:
++#ifdef ZAPHOD_DEBUG
++		fprintf(stderr, "DEBUG: %s() Unexpected write, port 0x%02x, value %d\n", __func__, addr, value);
++#endif
++	    break;
++	}
++}
++#endif	/* ZAPHOD_HAS_IOPORTS */
++
+ 
+ static CPUState* zaphod_new_cpu(const char *cpu_model)
+ {
+   CPUState	*cpu;
+ #ifdef ZAPHOD_DEBUG
+-	fprintf(stderr, "DEBUG: Enter %s() { initialising 'z80' CPU }\n", __func__);
++	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
+ #endif
+ 
+ 	if (!cpu_model)
+@@ -35,24 +154,38 @@
+ 	{
+ 	    hw_error("Unable to find CPU definition '%s'\n", cpu_model);
+ 	}
++	/* TODO: zx_spectrum.c has register_{savevm|reset}() and 
++	 * main_cpu_reset() calls
++	 */
+ 
+ #ifdef ZAPHOD_DEBUG
+-	fprintf(stderr, "DEBUG: Exit %s(): Initialising 'z80' CPU\n", __func__);
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
+ #endif
+   return cpu;
+ }
+ 
+-static void zaphod_init(ram_addr_t ram_size,
+-                               const char *boot_device,
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++static
++void zaphod_interrupt(void *opaque, int source, int level)
++{
++#ifdef ZAPHOD_DEBUG
++  ZaphodState	*zs= (ZaphodState *)opaque;
++	fprintf(stderr, "DEBUG: %s() with source=%d, level=%d\n", __func__, source, level);
++#endif
++//	/* ...as per 128K Spectrum io_page_write()? */
++//		cpu_interrupt(first_cpu, CPU_INTERRUPT_EXITTB);
++//		tlb_flush(first_cpu, 1);
++	cpu_interrupt(zs->cpu, CPU_INTERRUPT_HARD);
++}
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++
++static void zaphod_init_common(int zaphodspec,
+                                const char *kernel_filename,
+-                               const char *kernel_cmdline,
+-                               const char *initrd_filename,
+                                const char *cpu_model)
+ {
+   ZaphodState	*zs= qemu_mallocz(sizeof(ZaphodState));
+-
+ #ifdef ZAPHOD_DEBUG
+-	fprintf(stderr, "DEBUG: Enter %s(): Initialise CPU and RAM...\n", __func__);
++	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
+ #endif
+ 
+ 	/*  allocate CPU and attach some RAM  */
+@@ -61,47 +194,150 @@
+ 	cpu_register_physical_memory(0, ZAPHOD_RAM_SIZE,
+ 					zs->ram_handle | IO_MEM_RAM);
+ 
+-	if (!kernel_filename || !kernel_filename[0])
+-	{
+-	    hw_error("zaphod_init(): No code to run\n");
+-	}
+-	else
++#ifdef ZAPHOD_HAS_BIOS
++	/* Load ROM binary
++	 *	{ TODO: fixed or variable ROM/RAM split point? Paging? }
++	 *   At present, code that assumes ROM can be paged out of low
++	 * addresses may "work" since read-only markers are not applied.
++	 *   Since empty RAM is full of NOPs, not loading a ROM won't
++	 * result in catastrophic failue (and `info registers` in the
++	 * monitor lets us see the CPU running)
++	 */
++	if (kernel_filename && kernel_filename[0])
+ 	{
+ 	  int	kernel_size;
+ 	    kernel_size= get_image_size(kernel_filename);
+-	    if (kernel_size == -1)
++	    if (kernel_size <= 0)
+ 	    {
+-		hw_error("zaphod_init(): Unexpected kernel_size - is file missing?\n");
++		hw_error("Kernel with bad size specified - %s\n", (kernel_size == 0)?"file empty?":"file missing?");
+ 	    }
+ 	    load_image_targphys(kernel_filename, 0, kernel_size);
++	}
++
++#if 0
++	/* Load a second image/program?
++	 * (NB: cannot use '-initrd' without '-kernel')
++	 */
++	if (initrd_filename && initrd_filename[0])
++	{
++	  int	initrd_size;
++	    //filepath= qemu_find_file(QEMU_FILE_TYPE_BIOS, initrd_filename);
++	    initrd_size= get_image_size(initrd_filename);
++	    /* make reference to 'initrd_size' to validate? */
++	    //qemu_free(filepath);
++	}
++#endif
++#endif	/*  ZAPHOD_HAS_BIOS  */
++
++#ifdef ZAPHOD_HAS_IOPORTS
+ #ifdef ZAPHOD_DEBUG
+-	    fprintf(stderr, "INFO: %s(): Kernel size %d bytes\n", __func__, kernel_size);
++//;fprintf(stderr, "INFO: %s: register io read/write funcs...\n", __func__);
++#endif
++
++#if !defined(ZAPHOD_HAS_RXINT_IRQ)
++	if (1)
++#else
++	if (zaphodspec == ZAPHOD_SPEC_ZAPHODPB)
++#endif
++	{   /* No IRQs, or not required - Phil Brown's design just has
++	     * port read/writes fetch/send ASCII directly
++	     */
++	    zs->console= zaphod_console_init(NULL);
++	}
++#if defined(ZAPHOD_HAS_RXINT_IRQ)
++	else
++	{   /* We can support (and want) an IRQ on keypress - Grant
++	     * Searle's ROM requires the serial input to raise an
++	     * interrupt on receiving data [triggering a handler
++	     * at 0x0038 which handles reading PortStatus and RxData]
++	     */
++	    zs->irqs= qemu_allocate_irqs(zaphod_interrupt, zs, 1);
++	    zs->console= zaphod_console_init(&zs->irqs[0]);
++	}
+ #endif
++
++#ifdef ZAPHOD_HAS_MACHINESPEC
++	if (zaphodspec == ZAPHOD_SPEC_ZAPHODPB)
++#elif defined(ZAPHOD_HAS_SERIALIO)
++	if (1)
++#endif
++	{   /* Phil Brown's Zaphod reserves ports 0 and 1 for normal I/O:
++	     *	to-addr 0x00 for input (ie. stdin)
++	     *	to-addr 0x01 for output (ie. stdout)
++	     */
++	    register_ioport_read(0x00, 1,sizeof(char), zaphod_io_read, zs);
++	    register_ioport_write(0x01, 1,sizeof(char), zaphod_io_write, zs);
+ 	}
+ 
++#ifdef ZAPHOD_HAS_MACHINESPEC
++	if (zaphodspec != ZAPHOD_SPEC_ZAPHODPB)
++#elif defined(ZAPHOD_HAS_SERIALIO)
++	if (1)
++#endif
++	{   /* ...Grant Searle's SimpleZ80 reserves 0x80 to 0xbf for serial
++	     * I/O (although decoding makes all even/odd ports equivalent)
++	     */
++	    /* 0x80: mc6850 PortStatus (read) and PortControl (write) */
++	    register_ioport_read(0x80, 1,sizeof(char), zaphod_io_read, zs);
++	    register_ioport_write(0x80, 1,sizeof(char), zaphod_io_write, zs);
++	    /* 0x81: mc6850 RxData (read) and TxData (write) */
++	    register_ioport_read(0x81, 1,sizeof(char), zaphod_io_read, zs);
++	    register_ioport_write(0x81, 1,sizeof(char), zaphod_io_write, zs);
++	}
++#endif	/* ZAPHOD_HAS_IOPORTS */
++
+ #ifdef ZAPHOD_DEBUG
+ 	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
+ #endif
+ }
+ 
++#ifdef ZAPHOD_HAS_MACHINESPEC
++static void zaphod_init_pb(ram_addr_t ram_size,
++                               const char *boot_device,
++                               const char *kernel_filename,
++                               const char *kernel_cmdline,
++                               const char *initrd_filename,
++                               const char *cpu_model)
++{
++	zaphod_init_common(ZAPHOD_SPEC_ZAPHODPB,
++			kernel_filename, cpu_model);
++}
++
++static QEMUMachine zaphodpb_machine= {
++	.name=		"zaphodpb",
++	.desc=		"Zaphod 1 (Phil Brown)",
++	.init=		zaphod_init_pb
++};
++#endif	/* ZAPHOD_HAS_MACHINESPEC */
++
++static void zaphod_init_dev(ram_addr_t ram_size,
++                               const char *boot_device,
++                               const char *kernel_filename,
++                               const char *kernel_cmdline,
++                               const char *initrd_filename,
++                               const char *cpu_model)
++{
++	zaphod_init_common(ZAPHOD_SPEC_DEVEL,
++			kernel_filename, cpu_model);
++}
++
+ static QEMUMachine zaphod_machine= {
++#ifdef ZAPHOD_HAS_MACHINESPEC
++	.name=		"zaphoddev",
++	.is_default=	1,
++#else
+ 	.name=	"zaphod",
+-	.desc=	"Zaphod 1",
+-	.init=	zaphod_init,
+-	.is_default = 1		/* needed? */
++#endif
++	.desc=	"Zaphod Development Platform",
++	.init=	zaphod_init_dev
+ };
+ 
+ static void zaphod_machine_init(void)
+ {
+-#ifdef ZAPHOD_DEBUG
+-	fprintf(stderr, "DEBUG: Enter %s() { calling qemu_register_machine() }\n", __func__);
++#ifdef ZAPHOD_HAS_MACHINESPEC
++	qemu_register_machine(&zaphodpb_machine);
+ #endif
+-
+ 	qemu_register_machine(&zaphod_machine);
+-
+-#ifdef ZAPHOD_DEBUG
+-	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
+-#endif
+ }
+ 
+ machine_init(zaphod_machine_init);
+diff -Nuraw qemu-0.12.4+skel-181121/hw/zaphod.h qemu-0.12.4+s181023+f200725+/hw/zaphod.h
+--- qemu-0.12.4+skel-181121/hw/zaphod.h	2026-12-19 15:13:02.310543460 +0000
++++ qemu-0.12.4+s181023+f200725+/hw/zaphod.h	2026-12-19 15:26:42.141687705 +0000
+@@ -1,14 +1,91 @@
+-/* Skeleton Z80 machine for QEmu */
+-/* Wm. Towle c. 2013-2018 */
++/* "Zaphod" Z80 machine family for QEmu */
++/* Wm. Towle c. 2013-2020 */
+ 
+ #ifndef _ZAPHOD_H_
+ #define _ZAPHOD_H_
+ 
+-/* "Zaphod" Z80 machine family */
++#include "qemu-common.h"
+ 
++/* RAM: maximum for a Z80 is 64K */
+ #define ZAPHOD_DEBUG	1	/* WARNING: uses fprintf() */
+ 
+-/* ZAPHOD_RAM_SIZE: maximum for a Z80 is 64K */
+-#define	ZAPHOD_RAM_SIZE	(64 * 1024)
++/* "Zaphod" Z80 machine family configuration */
+ 
++/* Feature configuration */
++#define ZAPHOD_HAS_BIOS
++#define ZAPHOD_HAS_CONSOLEGUI
++#define ZAPHOD_HAS_IOPORTS
++#define ZAPHOD_HAS_MACHINESPEC		/* support multiple -M options */
++#define ZAPHOD_HAS_SERIALIO
++#define ZAPHOD_HAS_KEYBIO
++
++/* Feature-specific defines */
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++#define ZAPHOD_CONSOLE_RENDERER		/* multiple colour depth support */
++#undef ZAPHOD_CONSOLE_TEST_COLOUR
++#define ZAPHOD_CONSOLE_CURSOR_BLINK
++#endif
++#ifdef ZAPHOD_HAS_SERIALIO
++#define ZAPHOD_HAS_RXINT_IRQ		/* for Grant Searle machine */
++#endif
++
++/* ZAPHOD_MAX_RAMTOP:
++ * Address space for a Z80 ends at 64K (some emulations might want less)
++ */
++#define		ZAPHOD_MAX_RAMTOP	(64 * 1024)
++
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++#include "console.h"	/* QEmu DisplayState */
++
++#define TEXT_COLS	80
++#define TEXT_ROWS	25
++#endif
++
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++#include "hw/irq.h"
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++
++typedef struct {
++	char		cs_inkey;
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++	DisplayState *ds;
++	int		ds_invalid;		/* needs full redraw? */
++	unsigned char	char_grid[TEXT_ROWS][TEXT_COLS];
++	int		ds_putchar_minr, ds_putchar_minc;
++	int		ds_putchar_maxr, ds_putchar_maxc;
++	int		cpos_r, cpos_c;
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++	QEMUTimer	 *cs_blink_timer;
++	int		cs_blink_count, cs_blink_state;
++#endif
++#endif	/* ZAPHOD_HAS_CONSOLEGUI */
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++	qemu_irq		*rxint_irq;
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++} ZaphodConsoleState;
++
++typedef struct {
++	CPUState		*cpu;
++	ram_addr_t		ram_handle;
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++	qemu_irq		*irqs;
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++	ZaphodConsoleState	*console;
++} ZaphodState;
++
++
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++/* hw/zaphod_screen.c */
++void zaphod_consolegui_invalidate_display(void *opaque);
++void zaphod_consolegui_putchar(void *opaque, char ch);
++void zaphod_consolegui_init(ZaphodConsoleState *zcs);
++#endif	/* ZAPHOD_HAS_CONSOLEGUI */
++
++#ifdef ZAPHOD_HAS_SERIALIO
++/* hw/zaphod_serial.c */
++void zaphod_serio_putchar(const unsigned char ch);
++void zaphod_serial_init(ZaphodConsoleState *zcs);
++#endif	/* ZAPHOD_HAS_SERIALIO */
++
++void *zaphod_console_init(qemu_irq *irq);
+ #endif	/*  _ZAPHOD_H_  */
+diff -Nuraw qemu-0.12.4+skel-181121/hw/zaphod_console.c qemu-0.12.4+s181023+f200725+/hw/zaphod_console.c
+--- qemu-0.12.4+skel-181121/hw/zaphod_console.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+s181023+f200725+/hw/zaphod_console.c	2026-12-19 15:26:42.141687705 +0000
+@@ -0,0 +1,120 @@
++/* "Zaphod" Z80 machine family for QEmu */
++/* Wm. Towle c. 2013-2020 */
++
++#include "hw/zaphod.h"
++
++
++#ifdef ZAPHOD_HAS_KEYBIO
++#include "console.h"	/* qemu_add_kbd_event_handler() */
++#endif	/* ZAPHOD_HAS_KEYBIO */
++
++
++#ifdef ZAPHOD_HAS_KEYBIO
++static const unsigned char keycode_to_asciilc[128]= {
++	/* keymap for UK QWERTY keyboard */
++	/* FIXME: this is (unintentionally) partial, and the handler
++	 * (also) lacks code to sense/track/apply modifier keys
++	 */
++	  0,  0,'1','2','3','4','5','6',
++	'7','8','9','0',  0,  0,  0,  0,
++	'q','w','e','r','t','y','u','i',
++	'o','p',  0,  0, 13,  0,'a','s',
++	'd','f','g','h','j','k','l',  0,
++	  0,  0,  0,  0,'z','x','c','v',
++	'b','n','m',  0,  0,  0,  0,  0,
++	  0,' ',  0,  0,  0,  0,  0,  0,
++
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++};
++
++static void zaphod_put_keycode(void *opaque, int keycode)
++{
++  ZaphodConsoleState	*zcs= (ZaphodConsoleState *)opaque;
++  int	release= keycode & 0x80;
++	if (release)
++	{
++		/* TODO: resetting cs_inkey on key release is risky if
++		 * systems without an IRQ sent on keypress don't poll
++		 * the port promptly enough. Do we want to implement key
++		 * repeat (in which case we start a timer elsewhere that
++		 * should get stopped here)?
++		 */
++		zcs->cs_inkey= 0;
++	}
++	else
++	{
++	  int	ch= keycode_to_asciilc[keycode & 0x7f];
++		zcs->cs_inkey= ch;
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: %s() stored keycode %d to inkey as ch=%02x\n", __func__, keycode, ch);
++#endif
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++		if (zcs->rxint_irq)
++			qemu_irq_raise(*zcs->rxint_irq);
++#endif
++	}
++}
++
++static
++void zaphod_keyboard_init(ZaphodConsoleState *zcs)
++{
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++
++	/* TODO: what happens re keycodes in non-GUI mode? */
++	qemu_add_kbd_event_handler(zaphod_put_keycode, zcs);
++
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++#endif	/* ZAPHOD_HAS_KEYBIO */
++
++
++
++void *zaphod_console_init(qemu_irq *irq)
++{
++  ZaphodConsoleState *zcs= qemu_mallocz(sizeof(ZaphodConsoleState));
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++
++	zcs->cs_inkey= 0;
++
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++	zcs->cpos_c= 0;
++	zcs->cpos_r= 0;
++#endif
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++	zcs->rxint_irq= irq;	/* can be NULL */
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++
++#ifdef ZAPHOD_HAS_KEYBIO
++	/* provide the inkey (ASCII) feed for zaphod_io_read() */
++	zaphod_keyboard_init(zcs);
++#endif	/* ZAPHOD_HAS_KEYBIO */
++
++#ifdef ZAPHOD_HAS_SERIALIO
++	zaphod_serial_init(zcs);
++#endif
++
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++	zaphod_consolegui_init(zcs);
++
++	zaphod_consolegui_invalidate_display(zcs);
++#endif
++
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++  return zcs;
++}
+diff -Nuraw qemu-0.12.4+skel-181121/hw/zaphod_screen.c qemu-0.12.4+s181023+f200725+/hw/zaphod_screen.c
+--- qemu-0.12.4+skel-181121/hw/zaphod_screen.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+s181023+f200725+/hw/zaphod_screen.c	2026-12-19 15:26:42.141687705 +0000
+@@ -0,0 +1,424 @@
++/* "Zaphod" Z80 machine family for QEmu */
++/* Wm. Towle c. 2013-2020 */
++
++#include "hw/zaphod.h"
++
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++#include "qemu-timer.h"
++#endif
++
++#include "vgafont.h"		/* vgafont16 - 16x8 */
++#define FONT_HEIGHT	16
++#define FONT_WIDTH	8
++
++uint8_t zaphod_rgb_palette[][3]= {
++	{ 0x00, 0x00, 0x00 },	/* background - black */
++#if 0	/* preference: green or amber screen? */
++	{ 0xff, 0x91, 0x00 }	/* foreground - amber */
++#else
++	{ 0x05, 0xf3, 0x05 }	/* foreground - green */
++#endif
++};
++
++static inline void zaphod_render_pixel8_32(uint8_t *d, int linesize,
++			const uint8_t *glyph_ptr, int h)
++{
++	while (h--)
++	{
++	  uint8_t *destmem= d;
++	  uint8_t bitmask;
++
++	    for (bitmask= 0x80; bitmask; bitmask>>= 1)
++	    {
++		/* [for DEPTH=32, write 4 bytes (BGR+A) of fg/bg] */
++		*destmem++= (*glyph_ptr & bitmask)?
++			zaphod_rgb_palette[1][2] : zaphod_rgb_palette[0][2];
++		*destmem++= (*glyph_ptr & bitmask)?
++			zaphod_rgb_palette[1][1] : zaphod_rgb_palette[0][1];
++		*destmem++= (*glyph_ptr & bitmask)?
++			zaphod_rgb_palette[1][0] : zaphod_rgb_palette[0][0];
++		*destmem++= 0x00;
++	    }
++
++	    glyph_ptr++;
++	    d+= linesize;
++	}
++}
++
++static
++void zaphod_consolegui_drawchar(void *opaque, char ch, int row, int col)
++{
++  ZaphodConsoleState	*zcs= (ZaphodConsoleState *)opaque;
++  int			bypp= ((ds_get_bits_per_pixel(zcs->ds) + 7) >> 3);
++  const	uint8_t		*font_ptr;
++  uint8_t		*dmem;
++  int			r_incr, c_incr;
++
++#ifdef ZAPHOD_DEBUG
++//;fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++
++	if (!is_graphic_console())
++	{	/* Avoid rendering onto the HMI/serial console */
++		return;
++	}
++
++	if (bypp != 4)
++	{
++		fprintf(stderr, "DEBUG: %s() found unexpected bypp %d\n", __func__, bypp);
++	}
++	else if (is_surface_bgr(zcs->ds->surface))
++	{
++		fprintf(stderr, "DEBUG: %s() found unexpected BGR surface\n", __func__);
++	}
++
++	c_incr= FONT_WIDTH * bypp;
++	r_incr= FONT_HEIGHT * ds_get_linesize(zcs->ds);
++
++	dmem= ds_get_data(zcs->ds);
++	dmem+= col * c_incr;
++	dmem+= row * r_incr;
++
++#ifdef ZAPHOD_CONSOLE_TEST_COLOUR
++{
++  int			iy;
++	for (iy= 0; iy < FONT_HEIGHT; iy++)
++	{
++	  int ix;
++	    for (ix= 128; ix < 256; ix++)
++		switch (ix % 4)
++		{
++		case 0:
++			dmem[ix]= ix; break;	/* blue */
++		case 1:
++			dmem[ix]= ix; break;	/* green */
++		case 2:
++			dmem[ix]= ix; break;	/* red */
++		case 3:
++			dmem[ix]= 0x00; break;	/* alpha? */
++		}
++
++	    dmem+= ds_get_linesize(zcs->ds);
++	}
++}
++#endif
++	font_ptr= vgafont16 + FONT_HEIGHT * ch;
++	zaphod_render_pixel8_32(dmem, ds_get_linesize(zcs->ds), font_ptr, FONT_HEIGHT);
++
++#ifdef ZAPHOD_DEBUG
++//;fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++static void zaphod_consolegui_blink_cursor(void *opaque)
++{
++  ZaphodConsoleState *zcs= opaque;
++  uint8_t	*dmem;
++  int		bypp= ((ds_get_bits_per_pixel(zcs->ds) + 7) >> 3);
++  int		c_incr, r_incr;
++  int		ix, iy;
++
++	if (!is_graphic_console())
++	{	/* Avoid rendering onto the HMI/serial console */
++		return;
++	}
++
++	if (bypp != 4)
++	{
++		fprintf(stderr, "DEBUG: %s() found unexpected bypp %d\n", __func__, bypp);
++	}
++	else if (is_surface_bgr(zcs->ds->surface))
++	{
++		fprintf(stderr, "DEBUG: %s() found unexpected BGR surface\n", __func__);
++	}
++
++	c_incr= FONT_WIDTH * bypp;
++	r_incr= FONT_HEIGHT * ds_get_linesize(zcs->ds);
++
++	dmem= ds_get_data(zcs->ds);
++	dmem+= zcs->cpos_c * c_incr;
++	dmem+= zcs->cpos_r * r_incr;
++
++	for (ix= 0; ix < FONT_HEIGHT; ix++)
++	{
++	    if (bypp == 4)
++	    {	/* invert pixels in current character cell */
++		for (iy= 0; iy < FONT_WIDTH * bypp; iy+= bypp)
++		{
++		    *(dmem + iy)^= zaphod_rgb_palette[0][2] ^ zaphod_rgb_palette[1][2];
++		    *(dmem + iy+1)^= zaphod_rgb_palette[0][1] ^ zaphod_rgb_palette[1][1];
++		    *(dmem + iy+2)^= zaphod_rgb_palette[0][0] ^ zaphod_rgb_palette[1][0];
++		}
++	    }
++	    else
++	    {	/* FIXME: modifies RGB values, not pixels */
++		for (iy= 0; iy < FONT_WIDTH * bypp; iy++)
++		    *(dmem+ iy)^= 0xff;
++	    }
++	    dmem+= ds_get_linesize(zcs->ds);
++	}
++
++	/* track where we wrote to trigger partial update later */
++	if (zcs->ds_putchar_maxr < zcs->cpos_r)
++	    zcs->ds_putchar_maxr= zcs->cpos_r;
++	if (zcs->ds_putchar_maxc < zcs->cpos_c)
++	    zcs->ds_putchar_maxc= zcs->cpos_c;
++	if ((zcs->ds_putchar_minr == -1) || (zcs->ds_putchar_minr > zcs->cpos_r))
++	    zcs->ds_putchar_minr= zcs->cpos_r;
++	if ((zcs->ds_putchar_minc == -1) || (zcs->ds_putchar_minc > zcs->cpos_c))
++	    zcs->ds_putchar_minc= zcs->cpos_c;
++}
++#endif	/* ZAPHOD_CONSOLE_CURSOR_BLINK */
++
++static void zaphod_consolegui_update_display(void *opaque)
++{
++  ZaphodConsoleState	*zcs= (ZaphodConsoleState *)opaque;
++  int			dirty;
++#ifdef ZAPHOD_DEBUG
++	//fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++
++	if (!is_graphic_console())
++	{	/* Avoid rendering onto the HMI/serial console */
++		return;
++	}
++
++	dirty= zcs->ds_invalid
++		|| (zcs->ds_putchar_minr > -1);
++
++	if (dirty)
++	{
++	  int	minc= 0, minr= 0,
++		maxc, maxr;
++	  int	redraw_ulx= 0, redraw_uly= 0,
++		redraw_xsz, redraw_ysz;
++	  int	row, col;
++
++	    if (zcs->ds_invalid)	/* full blank requested */
++	    {
++		/* TODO: 'invalid' indicates "damage" (blanking?)
++		 * has occurred somewhere non-specific, and a full
++		 * redraw is required ...maybe forcibly blank the display
++		 * area first in this case?
++		    memset(ds_get_data(zcs->ds), 0,
++				bypp * ds_get_width(zcs->ds)
++					* ds_get_height(zcs->ds));
++		 */
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: Doing full-screen update because ds_invalid set\n");
++#endif
++		maxr= TEXT_ROWS - 1;
++		maxc= TEXT_COLS - 1;
++		redraw_xsz= ds_get_width(zcs->ds);
++		redraw_ysz= ds_get_height(zcs->ds);
++	    }
++	    else
++	    {
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: Handling 'dirty' screen update with ds_invalid unset\n");
++#endif
++		minr= zcs->ds_putchar_minr;
++		maxr= zcs->ds_putchar_maxr;
++		minc= zcs->ds_putchar_minc;
++		maxc= zcs->ds_putchar_maxc;
++		redraw_ulx= minc * FONT_WIDTH;
++		redraw_uly= minr * FONT_HEIGHT;
++		redraw_xsz= (maxc - minc + 1) * FONT_WIDTH;
++		redraw_ysz= (maxr - minr + 1) * FONT_HEIGHT;
++	    }
++
++	    /* Ensure the region between min{c|r} and max{c|r} is a)
++	     * (re-)rendered and b) duplicated on screen. Font data
++	     * must start with a blank character at index 0
++	     */
++	    for (row= minr; row <= maxr; row++)
++		for (col= minc; col <= maxc; col++)
++		{
++		    zaphod_consolegui_drawchar(opaque,
++						zcs->char_grid[row][col],
++						row, col);
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++		    if ( (zcs->cs_blink_state == 1)
++			&& (row == zcs->cpos_r)
++			&& (col == zcs->cpos_c) )
++		    {
++			zaphod_consolegui_blink_cursor(zcs);
++		    }
++		}
++#endif
++
++	    dpy_update(zcs->ds, redraw_ulx,redraw_uly,
++				redraw_xsz,redraw_ysz);
++
++	    zcs->ds_invalid= 0;
++	    zcs->ds_putchar_minr= zcs->ds_putchar_maxr= -1;
++	    zcs->ds_putchar_minc= zcs->ds_putchar_maxc= -1;
++	}
++
++#ifdef ZAPHOD_DEBUG
++	//fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++
++void zaphod_consolegui_invalidate_display(void *opaque)
++{
++  ZaphodConsoleState *zcs= (ZaphodConsoleState *)opaque;
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++
++	zcs->ds_invalid= 1;		/* full redraw on next update */
++
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++
++void zaphod_consolegui_putchar(void *opaque, char ch)
++{
++  ZaphodConsoleState	*zcs= (ZaphodConsoleState *)opaque;
++#if 1	/* HACK */
++	/* TODO: Phil Brown's documentation states a desire to have
++	 * ANSI control codes but implements something else; Grant
++	 * Searle has a similar idea including the ability to handle
++	 * wide/tall characters and plot/unplot/toggle pixels
++	 */
++
++	if (!isprint(ch))
++	{
++	    int hn= (ch & 0xf0) >> 4, ln= (ch & 0x0f);
++
++	    zaphod_consolegui_putchar(opaque, '[');
++	    zaphod_consolegui_putchar(opaque, (hn < 10)? '0'+hn : 'A'+hn-10);
++	    zaphod_consolegui_putchar(opaque, (ln < 10)? '0'+ln : 'A'+ln-10);
++	    zaphod_consolegui_putchar(opaque, ']');
++	    ch= '*';
++	}
++#endif
++	zcs->char_grid[zcs->cpos_r][zcs->cpos_c]= ch;
++	/* TODO: is this draw important, or does the screen update code
++	 * do the right thing anyway now?
++	 */
++	zaphod_consolegui_drawchar(opaque, ch, zcs->cpos_r, zcs->cpos_c);
++
++	/* track where we wrote in case of partial update later */
++	if (zcs->ds_putchar_maxr < zcs->cpos_r)
++	    zcs->ds_putchar_maxr= zcs->cpos_r;
++	if (zcs->ds_putchar_maxc < zcs->cpos_c)
++	    zcs->ds_putchar_maxc= zcs->cpos_c;
++	if ((zcs->ds_putchar_minr == -1) || (zcs->ds_putchar_minr > zcs->cpos_r))
++	    zcs->ds_putchar_minr= zcs->cpos_r;
++	if ((zcs->ds_putchar_minc == -1) || (zcs->ds_putchar_minc > zcs->cpos_c))
++	    zcs->ds_putchar_minc= zcs->cpos_c;
++
++	if (++zcs->cpos_c == TEXT_COLS)
++	{
++	    zcs->cpos_c= 0;
++	    if (++zcs->cpos_r == TEXT_ROWS)
++	    {
++		int row, col;
++
++		/* We filled the display and should scroll/repaint it.
++		 * Sane implementation options include leaving the
++		 * cursor in the corner and scrolling on next print, or
++		 * working out in advance whether we're scrolling the
++		 * whole screen vs updating a large region
++		 */
++		for (row= 0; row < TEXT_ROWS - 1; row++)
++		    for (col= 0; col < TEXT_COLS; col++)
++			zcs->char_grid[row][col]= zcs->char_grid[row+1][col];
++		for (col= 0; col < TEXT_COLS; col++)
++			zcs->char_grid[TEXT_ROWS - 1][col]= 0;
++		zaphod_consolegui_invalidate_display(zcs);
++
++		zcs->cpos_r= TEXT_ROWS - 1;
++	    }
++	}
++
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++	if (zcs->cs_blink_state)	/* illuminate new cursor posn? */
++	    zaphod_consolegui_blink_cursor(zcs);
++#endif
++}
++
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++static void zaphod_consolegui_cursor_timer(void *opaque)
++{
++  ZaphodConsoleState *zcs= opaque;
++  int64_t next_time;
++
++	/* TODO: does CPU receive 50HZ interrupt? */
++
++	/* only approximately 50HZ */
++	next_time= qemu_get_clock(vm_clock) + muldiv64(1, get_ticks_per_sec(), 50);
++	qemu_mod_timer(zcs->cs_blink_timer, next_time);
++
++	if (++zcs->cs_blink_count == 16)	/* arbitrary on/off rate */
++	{
++#ifdef ZAPHOD_DEBUG
++	    //fprintf(stderr, "DEBUG: timer -> cursor blink (state: %s)\n", zcs->cs_blink_state?"ON":"OFF");
++#endif
++	    zcs->cs_blink_count= 0;
++	    /* Now toggle the cursor illumination state (visually) */
++	    zaphod_consolegui_blink_cursor(zcs);
++	    zcs->cs_blink_state= !zcs->cs_blink_state;
++	}
++}
++
++static void zaphod_consolegui_cursor_init(ZaphodConsoleState *zcs)
++{
++  int64_t now= qemu_get_clock(vm_clock);
++	zcs->cs_blink_timer= qemu_new_timer(vm_clock, zaphod_consolegui_cursor_timer, zcs);
++	qemu_mod_timer(zcs->cs_blink_timer, now);
++}
++#endif
++
++static void zaphod_consolegui_reset(ZaphodConsoleState *zcs)
++{
++  int	r, c;
++
++	for (r= 0; r < TEXT_ROWS; r++)
++	    for (c= 0; c < TEXT_COLS; c++)
++		zcs->char_grid[r][c]= 0;
++	zcs->ds_putchar_minr= zcs->ds_putchar_maxr= -1;
++	zcs->ds_putchar_minc= zcs->ds_putchar_maxc= -1;
++	zcs->cpos_c= 0;
++	zcs->cpos_r= 0;
++
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++	zcs->cs_blink_count= 0;
++	zcs->cs_blink_state= 1;
++#endif
++}
++
++void zaphod_consolegui_init(ZaphodConsoleState *zcs)
++{
++	zcs->ds= graphic_console_init(zaphod_consolegui_update_display,
++		zaphod_consolegui_invalidate_display,
++		NULL,	/* screen dump via ppm_save() */
++		NULL,	/* 'text update' */
++		zcs);
++	/* TODO: calls to zaphod_consolegui_invalidate_display() (eg. when
++	 * user switches to HMI and back) need to prompt a full redraw of
++	 * previous output
++	 */
++
++	/* TODO: console dimensions vary wildly due to LCD panels and
++	 * TV out vs monitor compatibility; Phil Brown calls his screen
++	 * "medium-res two-colour 24x80" (Amiga NTSC is usually 25x80
++	 * at 640x200 and PAL 32x80 at 640x256); Grant Searle's 2k RAM
++	 * ATmega328 is 25x80 at 160x100 (2x4 pixels per character cell).
++	 * See also ZX Spectrum (24x32 at 256x192)/PCW (32x90 at 720x256)
++	 */
++	qemu_console_resize(zcs->ds,
++		FONT_WIDTH * TEXT_COLS, FONT_HEIGHT * TEXT_ROWS);
++
++	zaphod_consolegui_reset(zcs);
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++	zaphod_consolegui_cursor_init(zcs);
++#endif
++}
++#endif	/* ZAPHOD_HAS_CONSOLEGUI */
+diff -Nuraw qemu-0.12.4+skel-181121/hw/zaphod_serial.c qemu-0.12.4+s181023+f200725+/hw/zaphod_serial.c
+--- qemu-0.12.4+skel-181121/hw/zaphod_serial.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+s181023+f200725+/hw/zaphod_serial.c	2026-12-19 15:26:42.141687705 +0000
+@@ -0,0 +1,48 @@
++/* "Zaphod" Z80 machine family for QEmu */
++/* Wm. Towle c. 2013-2020 */
++
++#include "hw/zaphod.h"
++
++#ifdef ZAPHOD_HAS_SERIALIO
++#include "qemu-char.h"	/* qemu_chr_add_handlers() */
++#include "sysemu.h"	/* serial_hds[] */
++
++static
++int zaphod_serio_can_receive(void *opaque)
++{
++	/* We can always store in zcs->inkey :) */
++	/* Maybe implement a FIFO queue? */
++	return 1;
++}
++
++static
++void zaphod_serio_receive(void *opaque, const uint8_t *buf, int len)
++{
++  ZaphodConsoleState	*zcs= (ZaphodConsoleState *)opaque;
++	zcs->cs_inkey= buf[0];
++
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++	if (zcs->rxint_irq)
++		qemu_irq_raise(*zcs->rxint_irq);
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++}
++
++void zaphod_serio_putchar(const unsigned char ch)
++{
++	qemu_chr_write(serial_hds[0], &ch, 1);
++}
++
++void zaphod_serial_init(ZaphodConsoleState *zcs)
++{
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++	/* support read and write via "serial0" console */
++	qemu_chr_add_handlers(serial_hds[0],
++			zaphod_serio_can_receive, zaphod_serio_receive,
++			NULL, zcs);
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++#endif	/* ZAPHOD_HAS_SERIALIO */
