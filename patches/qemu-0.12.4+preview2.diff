@@ -1,0 +1,5646 @@
+diff -Nuraw qemu-0.12.4-unpatched/Makefile qemu-0.12.4+backport/Makefile
+--- qemu-0.12.4-unpatched/Makefile	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+backport/Makefile	2026-12-19 15:58:18.269630874 +0000
+@@ -283,6 +283,7 @@
+ pxe-rtl8139.bin pxe-virtio.bin \
+ bamboo.dtb petalogix-s3adsp1800.dtb \
+ multiboot.bin linuxboot.bin
++# [WmT] zx-rom.bin was here
+ else
+ BLOBS=
+ endif
+@@ -403,6 +404,7 @@
+ 	$(bindir)/qemu-system-sh4 \
+ 	$(bindir)/qemu-system-sh4eb \
+ 	$(bindir)/qemu-system-sparc \
++	$(bindir)/qemu-system-z80 \
+ 	$(bindir)/qemu-i386 \
+ 	$(bindir)/qemu-x86_64 \
+ 	$(bindir)/qemu-alpha \
+diff -Nuraw qemu-0.12.4-unpatched/Makefile.target qemu-0.12.4+backport/Makefile.target
+--- qemu-0.12.4-unpatched/Makefile.target	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+backport/Makefile.target	2026-12-19 16:42:38.707337004 +0000
+@@ -63,6 +63,8 @@
+ libobj-$(CONFIG_S390_DIS) += s390-dis.o
+ libobj-$(CONFIG_SH4_DIS) += sh4-dis.o
+ libobj-$(CONFIG_SPARC_DIS) += sparc-dis.o
++# [WmT] originally added to $LIBOBJS in "Z80 target with ZX Spectrum emulation"
++libobj-$(CONFIG_Z80_DIS) += z80-dis.o
+ 
+ # libqemu
+ 
+@@ -295,6 +297,15 @@
+ 
+ obj-s390x-y = s390-virtio-bus.o s390-virtio.o
+ 
++# [WmT] generic hardware support for Z80 platforms
++## originally with dma.o (not required), i8259.o (overkill, fixed)
++## dma.o originally with zx_{spectrum|keyboard|video}.o -> not required
++## serial.o relevant to PC? -> not required
++#obj-z80-y = serial.o
++# [WmT] machine-specific
++obj-z80-y += zaphod.o zaphod_console.o zaphod_screen.o zaphod_serial.o
++# [WmT] -lspectrum for TARGET_BASE_ARCH 'z80' and CONFIG_LIBSPECTRUM
++
+ main.o vl.o: QEMU_CFLAGS+=$(GPROF_CFLAGS)
+ 
+ vl.o: QEMU_CFLAGS+=$(SDL_CFLAGS)
+diff -Nuraw qemu-0.12.4-unpatched/configure qemu-0.12.4+backport/configure
+--- qemu-0.12.4-unpatched/configure	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+backport/configure	2026-12-19 16:33:10.747547479 +0000
+@@ -807,6 +807,7 @@
+ sh4eb-softmmu \
+ sparc-softmmu \
+ sparc64-softmmu \
++z80-softmmu \
+ "
+     fi
+ # the following are Linux specific
+@@ -2380,6 +2381,13 @@
+   s390x)
+     target_phys_bits=64
+   ;;
++  z80)
++    #echo "TARGET_ARCH=z80" >> $config_mak              ## [WmT] moved below
++    #echo "CONFIG_DYNGEN_OP=yes" >> $config_mak         ## [WmT] obsolete
++    #echo "#define TARGET_ARCH \"z80\"" >> $config_h    ## [WmT] defines obsolete
++    #echo "#define TARGET_Z80 1" >> $config_h           ## [WmT] defines obsolete?
++    target_phys_bits=32				 ## [WmT] we are a pared-back i386
++  ;;
+   *)
+     echo "Unsupported target CPU"
+     exit 1
+@@ -2527,6 +2535,9 @@
+   sparc*)
+     echo "CONFIG_SPARC_DIS=y"  >> $config_target_mak
+   ;;
++  z80*)
++    echo "CONFIG_Z80_DIS=y"  >> $config_target_mak
++  ;;
+   esac
+ done
+ 
+diff -Nuraw qemu-0.12.4-unpatched/cpu-exec.c qemu-0.12.4+backport/cpu-exec.c
+--- qemu-0.12.4-unpatched/cpu-exec.c	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+backport/cpu-exec.c	2026-12-19 15:13:36.366564925 +0000
+@@ -252,6 +252,7 @@
+ #elif defined(TARGET_SH4)
+ #elif defined(TARGET_CRIS)
+ #elif defined(TARGET_S390X)
++#elif defined(TARGET_Z80)
+     /* XXXXX */
+ #else
+ #error unsupported target CPU
+@@ -319,6 +320,8 @@
+                     do_interrupt(env);
+ #elif defined(TARGET_M68K)
+                     do_interrupt(0);
++#elif defined(TARGET_Z80)
++                    do_interrupt(env);
+ #endif
+ #endif
+                 }
+@@ -528,6 +531,12 @@
+                         do_interrupt(1);
+                         next_tb = 0;
+                     }
++#elif defined(TARGET_Z80)
++                    if (interrupt_request & CPU_INTERRUPT_HARD) {
++			env->interrupt_request &= ~CPU_INTERRUPT_HARD;
++                        /* TODO: Add support for NMIs */
++                        do_interrupt(env);
++                    }
+ #endif
+                    /* Don't use the cached interupt_request value,
+                       do_interrupt may have updated the EXITTB flag. */
+@@ -573,6 +582,8 @@
+                     log_cpu_state(env, 0);
+ #elif defined(TARGET_CRIS)
+                     log_cpu_state(env, 0);
++#elif defined(TARGET_Z80)
++                    log_cpu_state(env, 0);
+ #else
+ #error unsupported target CPU
+ #endif
+@@ -677,6 +688,7 @@
+ #elif defined(TARGET_ALPHA)
+ #elif defined(TARGET_CRIS)
+ #elif defined(TARGET_S390X)
++#elif defined(TARGET_Z80)
+     /* XXXXX */
+ #else
+ #error unsupported target CPU
+diff -Nuraw qemu-0.12.4-unpatched/default-configs/z80-softmmu.mak qemu-0.12.4+backport/default-configs/z80-softmmu.mak
+--- qemu-0.12.4-unpatched/default-configs/z80-softmmu.mak	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/default-configs/z80-softmmu.mak	2026-12-19 16:33:10.747547479 +0000
+@@ -0,0 +1,3 @@
++# Default configuration for i386-softmmu
++
++# TODO: hardware defines here need corresponding Kconfig files
+diff -Nuraw qemu-0.12.4-unpatched/dis-asm.h qemu-0.12.4+backport/dis-asm.h
+--- qemu-0.12.4-unpatched/dis-asm.h	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+backport/dis-asm.h	2026-12-19 16:33:10.747547479 +0000
+@@ -401,6 +401,7 @@
+ extern int print_insn_s390		(bfd_vma, disassemble_info*);
+ extern int print_insn_crisv32           (bfd_vma, disassemble_info*);
+ extern int print_insn_microblaze        (bfd_vma, disassemble_info*);
++extern int print_insn_z80		(bfd_vma, disassemble_info*);
+ 
+ #if 0
+ /* Fetch the disassembler for a given BFD, if that support is available.  */
+diff -Nuraw qemu-0.12.4-unpatched/disas.c qemu-0.12.4+backport/disas.c
+--- qemu-0.12.4-unpatched/disas.c	2010-05-04 15:27:48.000000000 +0000
++++ qemu-0.12.4+backport/disas.c	2026-12-19 16:33:10.747547479 +0000
+@@ -198,6 +198,8 @@
+ #elif defined(TARGET_MICROBLAZE)
+     disasm_info.mach = bfd_arch_microblaze;
+     print_insn = print_insn_microblaze;
++#elif defined(TARGET_Z80)
++    print_insn = print_insn_z80;
+ #else
+     fprintf(out, "0x" TARGET_FMT_lx
+ 	    ": Asm output not supported on this arch\n", code);
+@@ -278,6 +280,8 @@
+     print_insn = print_insn_s390;
+ #elif defined(__hppa__)
+     print_insn = print_insn_hppa;
++#elif defined(TARGET_Z80)
++    print_insn = print_insn_z80;
+ #else
+     fprintf(out, "0x%lx: Asm output not supported on this arch\n",
+ 	    (long) code);
+@@ -396,6 +400,8 @@
+ #elif defined(TARGET_SH4)
+     disasm_info.mach = bfd_mach_sh4;
+     print_insn = print_insn_sh;
++#elif defined(TARGET_Z80)
++    print_insn = print_insn_z80;
+ #else
+     monitor_printf(mon, "0x" TARGET_FMT_lx
+                    ": Asm output not supported on this arch\n", pc);
+diff -Nuraw qemu-0.12.4-unpatched/hw/zaphod.c qemu-0.12.4+backport/hw/zaphod.c
+--- qemu-0.12.4-unpatched/hw/zaphod.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/hw/zaphod.c	2026-12-19 16:33:10.747547479 +0000
+@@ -0,0 +1,362 @@
++/* "Zaphod" Z80 machine family for QEmu */
++/* Wm. Towle c. 2013-2020 */
++
++#include "hw/zaphod.h"		/* for configuration */
++
++#ifdef ZAPHOD_DEBUG
++#include <stdio.h>
++#endif
++#include <stdlib.h>
++
++#include "sysemu.h"		/* bios_name and other externs */
++
++#include "hw/boards.h"		/* emulator datatypes */
++#include "hw/hw.h"
++#include "hw/isa.h"
++#include "hw/loader.h"
++
++
++/* RAM: maximum for a Z80 is 64K */
++#define	RAM_SIZE	(64 * 1024)
++#define ZAPHOD_RAM_SIZE		ZAPHOD_MAX_RAMTOP
++
++#include "monitor.h"
++
++/* Monitor functions */
++
++void pic_info(Monitor *mon)
++{
++    /* Needed for x86 PC where isa_pic == true. For Z80 targets,
++     * there is nothing to do here.
++     */
++
++   return;
++}
++
++void irq_info(Monitor *mon)
++{
++    /* Needed for x86 PC where DEBUG_IRQ_COUNT is defined. For Z80
++     * targets, there is a single keyboard IRQ (and no irq_count[]).
++     */
++
++    monitor_printf(mon, "Keyboard IRQ statistics not available.\n");
++}
++
++
++/*  Zaphod-1 has a "medium-res two-colour 24x80 screen" and its
++ *  console responds with "An IN from port 0 will respond with the
++ *  ASCII code of the last key pressed, or 0 if none available. An
++ *  OUT to port 1 will display the appropriate character on the
++ *  console screen". The documented intention is to have the screen
++ *  support VT52 escape sequences, but for temporary:
++ *	ESC 0     - clears the console screen
++ *	ESC 1 x y - moves the cursor position to x,y
++ *	ESC 2     - clears to end of line from the current position
++ */
++
++#ifdef ZAPHOD_HAS_MACHINESPEC
++#define	ZAPHOD_SPEC_DEVEL	0	/* misc config */
++#define ZAPHOD_SPEC_ZAPHODPB	1	/* Phil Brown */
++#endif	/* ZAPHOD_HAS_MACHINESPEC */
++
++#ifdef ZAPHOD_HAS_IOPORTS
++static uint32_t zaphod_io_read(void *opaque, uint32_t addr)
++{
++  ZaphodState	*zs= (ZaphodState *)opaque;
++  int		value;
++//#ifdef ZAPHOD_DEBUG
++//	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++////;fprintf(stderr, "*** IN (%s) with inkey value %d ***\n", __func__, value);
++//#endif
++	switch (addr)
++	{
++	case 0x00:		/* Zaphod: STDIN */
++		value= zs->console->cs_inkey;
++		zs->console->cs_inkey= 0;
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++		if (zs->console->rxint_irq)
++		    qemu_irq_lower(*zs->console->rxint_irq);
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++		return value;
++#ifdef ZAPHOD_HAS_SERIALIO
++	case 0x80:		/* read mc6850 PortStatus */
++		value= (zs->console->cs_inkey)? 0x01 : 0; /* RxDataReady */
++		value|= 0x02;		/* TxDataEmpty (always) */
++		value|= 0x04;		/* DTD [Data Carrier Detect] */
++		value|= 0x08;		/* CTS [Clear to Send] */
++			/* FrameErr|Overrun|ParityErr|IrqReq not emulated */
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: %s() read mc6850 PortStatus (port 0x%02x) -> status %02x\n", __func__, addr, value);
++#endif
++		return value;
++	case 0x81:		/* read mc6850 RxData */
++		value= zs->console->cs_inkey;
++		zs->console->cs_inkey= 0;
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++		if (zs->console->rxint_irq)
++		    qemu_irq_lower(*zs->console->rxint_irq);
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: %s() read mc6850 RXData (port 0x%02x) -> ch-value %d\n", __func__, addr, value);
++#endif
++		//return value;
++		return value? value : 0xff;
++#endif	/* ZAPHOD_HAS_SERIALIO */
++	default:
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: %s() Unexpected read, with port=%d\n", __func__, addr);
++#endif
++		return 0x00;
++	}
++//#ifdef ZAPHOD_DEBUG
++//	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++//#endif
++}
++
++static void zaphod_io_write(void *opaque, uint32_t addr, uint32_t value)
++{
++  ZaphodState	*zs= (ZaphodState *)opaque;
++
++	switch (addr)
++	{
++	case 0x01:		/* Zaphod: STDOUT */
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++	/* TODO: how to manage/display text in non-GUI mode? */
++#ifdef ZAPHOD_DEBUG
++;fprintf(stderr, "%s: character value: %d\n", __func__, value);
++#endif
++#ifdef ZAPHOD_CONSOLE_PSEUDO_CURPOS /* forcibly show capitals */
++	    zaphod_consolegui_putchar(zs->console, toupper(value & 0xff));
++#else
++	    zaphod_consolegui_putchar(zs->console, value & 0xff);
++#endif
++#endif	/* ZAPHOD_HAS_CONSOLEGUI */
++#ifdef ZAPHOD_HAS_SERIALIO
++	    zaphod_serio_putchar(/*zs->console, */value & 0xff);
++#endif
++	    break;
++#ifdef ZAPHOD_HAS_SERIALIO
++	case 0x80:		/* write -> mc6850 PortControl */
++		/* ignore since baud rate change etc. not emulated? */
++#ifdef ZAPHOD_DEBUG
++		fprintf(stderr, "DEBUG: %s() write m6850 PortControl (port 0x%02x) <- value %d\n", __func__, addr, value);
++#endif
++		break;
++	case 0x81:		/* write -> mc6850 TxData */
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: %s() write mc6850 TxData (port 0x%02x) -> ch-value=%d\n", __func__, addr, value);
++#endif
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++		zaphod_consolegui_putchar(zs->console, toupper(value & 0xff));
++#endif
++		zaphod_serio_putchar(/*zs->console, */value & 0xff);
++		break;
++#endif	/* ZAPHOD_HAS_SERIALIO */
++	default:
++#ifdef ZAPHOD_DEBUG
++		fprintf(stderr, "DEBUG: %s() Unexpected write, port 0x%02x, value %d\n", __func__, addr, value);
++#endif
++	    break;
++	}
++}
++#endif	/* ZAPHOD_HAS_IOPORTS */
++
++
++static CPUState* zaphod_new_cpu(const char *cpu_model)
++{
++  CPUState	*cpu;
++
++	if (!cpu_model)
++	{
++	    cpu_model= "z80";
++	}
++	cpu= cpu_init(cpu_model);
++	if (!cpu)
++	{
++	    hw_error("Unable to find CPU definition '%s'\n", cpu_model);
++	}
++	/* TODO: zx_spectrum.c has register_{savevm|reset}() and 
++	 * main_cpu_reset() calls
++	 */
++
++  return cpu;
++}
++
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++static
++void zaphod_interrupt(void *opaque, int source, int level)
++{
++#ifdef ZAPHOD_DEBUG
++  ZaphodState	*zs= (ZaphodState *)opaque;
++	fprintf(stderr, "DEBUG: %s() with source=%d, level=%d\n", __func__, source, level);
++#endif
++//	/* ...as per 128K Spectrum io_page_write()? */
++//		cpu_interrupt(first_cpu, CPU_INTERRUPT_EXITTB);
++//		tlb_flush(first_cpu, 1);
++	cpu_interrupt(zs->cpu, CPU_INTERRUPT_HARD);
++}
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++
++static void zaphod_init_common(int zaphodspec,
++                               const char *kernel_filename,
++                               const char *cpu_model)
++{
++  ZaphodState	*zs= qemu_mallocz(sizeof(ZaphodState));
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++
++	/*  allocate CPU and attach some RAM  */
++	zs->cpu= zaphod_new_cpu(cpu_model);
++	zs->ram_handle= qemu_ram_alloc(ZAPHOD_RAM_SIZE);
++	cpu_register_physical_memory(0, ZAPHOD_RAM_SIZE,
++					zs->ram_handle | IO_MEM_RAM);
++
++#ifdef ZAPHOD_HAS_BIOS
++	/* Load ROM binary
++	 *	{ TODO: fixed or variable ROM/RAM split point? Paging? }
++	 *   At present, code that assumes ROM can be paged out of low
++	 * addresses may "work" since read-only markers are not applied.
++	 *   Since empty RAM is full of NOPs, not loading a ROM won't
++	 * result in catastrophic failue (and `info registers` in the
++	 * monitor lets us see the CPU running)
++	 */
++	if (kernel_filename && kernel_filename[0])
++	{
++	  int	kernel_size;
++	    kernel_size= get_image_size(kernel_filename);
++	    if (kernel_size <= 0)
++	    {
++		hw_error("Kernel with bad size specified - %s\n", (kernel_size == 0)?"file empty?":"file missing?");
++	    }
++	    load_image_targphys(kernel_filename, 0, kernel_size);
++	}
++
++#if 0
++	/* Load a second image/program?
++	 * (NB: cannot use '-initrd' without '-kernel')
++	 */
++	if (initrd_filename && initrd_filename[0])
++	{
++	  int	initrd_size;
++	    //filepath= qemu_find_file(QEMU_FILE_TYPE_BIOS, initrd_filename);
++	    initrd_size= get_image_size(initrd_filename);
++	    /* make reference to 'initrd_size' to validate? */
++	    //qemu_free(filepath);
++	}
++#endif
++#endif	/*  ZAPHOD_HAS_BIOS  */
++
++#ifdef ZAPHOD_HAS_IOPORTS
++#ifdef ZAPHOD_DEBUG
++//;fprintf(stderr, "INFO: %s: register io read/write funcs...\n", __func__);
++#endif
++
++#if !defined(ZAPHOD_HAS_RXINT_IRQ)
++	if (1)
++#else
++	if (zaphodspec == ZAPHOD_SPEC_ZAPHODPB)
++#endif
++	{   /* No IRQs, or not required - Phil Brown's design just has
++	     * port read/writes fetch/send ASCII directly
++	     */
++	    zs->console= zaphod_console_init(NULL);
++	}
++#if defined(ZAPHOD_HAS_RXINT_IRQ)
++	else
++	{   /* We can support (and want) an IRQ on keypress - Grant
++	     * Searle's ROM requires the serial input to raise an
++	     * interrupt on receiving data [triggering a handler
++	     * at 0x0038 which handles reading PortStatus and RxData]
++	     */
++	    zs->irqs= qemu_allocate_irqs(zaphod_interrupt, zs, 1);
++	    zs->console= zaphod_console_init(&zs->irqs[0]);
++	}
++#endif
++
++#if defined(ZAPHOD_HAS_MACHINESPEC)
++	if (zaphodspec == ZAPHOD_SPEC_ZAPHODPB)
++#elif defined(ZAPHOD_HAS_SERIALIO)
++	if (1)
++#endif
++	{   /* Phil Brown's Zaphod reserves ports 0 and 1 for normal I/O:
++	     *	to-addr 0x00 for input (ie. stdin)
++	     *	to-addr 0x01 for output (ie. stdout)
++	     */
++	    register_ioport_read(0x00, 1,sizeof(char), zaphod_io_read, zs);
++	    register_ioport_write(0x01, 1,sizeof(char), zaphod_io_write, zs);
++	}
++
++#if defined(ZAPHOD_HAS_MACHINESPEC)
++	if (zaphodspec != ZAPHOD_SPEC_ZAPHODPB)
++#elif defined(ZAPHOD_HAS_SERIALIO)
++	if (1)
++#endif
++	{   /* ...Grant Searle's SimpleZ80 reserves 0x80 to 0xbf for serial
++	     * I/O (although decoding makes all even/odd ports equivalent)
++	     */
++	    /* 0x80: mc6850 PortStatus (read) and PortControl (write) */
++	    register_ioport_read(0x80, 1,sizeof(char), zaphod_io_read, zs);
++	    register_ioport_write(0x80, 1,sizeof(char), zaphod_io_write, zs);
++	    /* 0x81: mc6850 RxData (read) and TxData (write) */
++	    register_ioport_read(0x81, 1,sizeof(char), zaphod_io_read, zs);
++	    register_ioport_write(0x81, 1,sizeof(char), zaphod_io_write, zs);
++	}
++#endif	/* ZAPHOD_HAS_IOPORTS */
++
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++
++#ifdef ZAPHOD_HAS_MACHINESPEC
++static void zaphod_init_pb(ram_addr_t ram_size,
++                               const char *boot_device,
++                               const char *kernel_filename,
++                               const char *kernel_cmdline,
++                               const char *initrd_filename,
++                               const char *cpu_model)
++{
++	zaphod_init_common(ZAPHOD_SPEC_ZAPHODPB,
++			kernel_filename, cpu_model);
++}
++
++static QEMUMachine zaphodpb_machine= {
++	.name=		"zaphodpb",
++	.desc=		"Zaphod 1 (Phil Brown)",
++	.init=		zaphod_init_pb
++};
++#endif	/* ZAPHOD_HAS_MACHINESPEC */
++
++static void zaphod_init_dev(ram_addr_t ram_size,
++                               const char *boot_device,
++                               const char *kernel_filename,
++                               const char *kernel_cmdline,
++                               const char *initrd_filename,
++                               const char *cpu_model)
++{
++	zaphod_init_common(ZAPHOD_SPEC_DEVEL,
++			kernel_filename, cpu_model);
++}
++
++static QEMUMachine zaphod_machine= {
++#ifdef ZAPHOD_HAS_MACHINESPEC
++	.name=		"zaphoddev",
++	.is_default=	1,
++#else
++	.name=	"zaphod",
++#endif
++	.desc=	"Zaphod Development Platform",
++	.init=	zaphod_init_dev
++};
++
++
++static void zaphod_machine_init(void)
++{
++#ifdef ZAPHOD_HAS_MACHINESPEC
++	qemu_register_machine(&zaphodpb_machine);
++#endif	/* ZAPHOD_HAS_MACHINESPEC */
++	qemu_register_machine(&zaphod_machine);
++}
++
++machine_init(zaphod_machine_init);
+diff -Nuraw qemu-0.12.4-unpatched/hw/zaphod.h qemu-0.12.4+backport/hw/zaphod.h
+--- qemu-0.12.4-unpatched/hw/zaphod.h	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/hw/zaphod.h	2026-12-19 16:33:10.747547479 +0000
+@@ -0,0 +1,99 @@
++/* "Zaphod" Z80 machine family for QEmu */
++/* Wm. Towle c. 2013-2020 */
++
++#ifndef _ZAPHOD_H_
++#define _ZAPHOD_H_
++
++#include "qemu-common.h"
++
++#define ZAPHOD_DEBUG	1	/* WARNING: uses fprintf() */
++
++#include "hw/boards.h"		/* emulator datatypes */
++
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++#include "hw/irq.h"
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++
++/* "Zaphod" Z80 machine family configuration */
++
++/* ZAPHOD_MAX_RAMTOP:
++ * Address space for a Z80 ends at 64K (some emulations might want less)
++ */
++#define	ZAPHOD_MAX_RAMTOP	(64 * 1024)
++
++void pic_info(Monitor *mon);
++void irq_info(Monitor *mon);
++
++/* Feature configuration */
++#define ZAPHOD_HAS_BIOS
++#define ZAPHOD_HAS_CONSOLEGUI
++#define ZAPHOD_HAS_IOPORTS
++#define ZAPHOD_HAS_MACHINESPEC		/* support -M "zaphodpb" */
++#define ZAPHOD_HAS_SERIALIO
++#define ZAPHOD_HAS_KEYBIO
++
++/* Support for specific configurations (Phil Brown, Grant Searle...) */
++
++/* Feature-specific defines */
++
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++#define ZAPHOD_CONSOLE_RENDERER		/* multiple colour depth support */
++#undef ZAPHOD_CONSOLE_TEST_COLOUR
++#define ZAPHOD_CONSOLE_CURSOR_BLINK
++#endif
++
++#ifdef ZAPHOD_HAS_SERIALIO
++#define ZAPHOD_HAS_RXINT_IRQ		/* for Grant Searle machine */
++#endif
++
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++#include "console.h"	/* QEmu DisplayState */
++
++#define TEXT_COLS	80
++#define TEXT_ROWS	25
++#endif
++
++typedef struct {
++	char		cs_inkey;
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++	DisplayState *ds;
++	int		ds_invalid;		/* needs full redraw? */
++	unsigned char	char_grid[TEXT_ROWS][TEXT_COLS];
++	int		ds_putchar_minr, ds_putchar_minc;
++	int		ds_putchar_maxr, ds_putchar_maxc;
++	int		cpos_r, cpos_c;
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++	QEMUTimer	 *cs_blink_timer;
++	int		cs_blink_count, cs_blink_state;
++#endif
++#endif	/* ZAPHOD_HAS_CONSOLEGUI */
++	qemu_irq		*rxint_irq;
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++} ZaphodConsoleState;
++
++typedef struct {
++	CPUState		*cpu;
++	ram_addr_t		ram_handle;
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++	qemu_irq		*irqs;
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++	ZaphodConsoleState	*console;
++} ZaphodState;
++
++
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++/* hw/zaphod_screen.c */
++void zaphod_consolegui_invalidate_display(void *opaque);
++void zaphod_consolegui_putchar(void *opaque, char ch);
++void zaphod_consolegui_init(ZaphodConsoleState *zcs);
++#endif	/* ZAPHOD_HAS_CONSOLEGUI */
++
++#ifdef ZAPHOD_HAS_SERIALIO
++/* hw/zaphod_serial.c */
++void zaphod_serio_putchar(const unsigned char ch);
++void zaphod_serial_init(ZaphodConsoleState *zcs);
++#endif	/* ZAPHOD_HAS_SERIALIO */
++
++void *zaphod_console_init(qemu_irq *irq);
++#endif	/*  _ZAPHOD_H_  */
+diff -Nuraw qemu-0.12.4-unpatched/hw/zaphod_console.c qemu-0.12.4+backport/hw/zaphod_console.c
+--- qemu-0.12.4-unpatched/hw/zaphod_console.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/hw/zaphod_console.c	2026-12-19 15:26:42.141687705 +0000
+@@ -0,0 +1,120 @@
++/* "Zaphod" Z80 machine family for QEmu */
++/* Wm. Towle c. 2013-2020 */
++
++#include "hw/zaphod.h"
++
++
++#ifdef ZAPHOD_HAS_KEYBIO
++#include "console.h"	/* qemu_add_kbd_event_handler() */
++#endif	/* ZAPHOD_HAS_KEYBIO */
++
++
++#ifdef ZAPHOD_HAS_KEYBIO
++static const unsigned char keycode_to_asciilc[128]= {
++	/* keymap for UK QWERTY keyboard */
++	/* FIXME: this is (unintentionally) partial, and the handler
++	 * (also) lacks code to sense/track/apply modifier keys
++	 */
++	  0,  0,'1','2','3','4','5','6',
++	'7','8','9','0',  0,  0,  0,  0,
++	'q','w','e','r','t','y','u','i',
++	'o','p',  0,  0, 13,  0,'a','s',
++	'd','f','g','h','j','k','l',  0,
++	  0,  0,  0,  0,'z','x','c','v',
++	'b','n','m',  0,  0,  0,  0,  0,
++	  0,' ',  0,  0,  0,  0,  0,  0,
++
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++	  0,  0,  0,  0,  0,  0,  0,  0,
++};
++
++static void zaphod_put_keycode(void *opaque, int keycode)
++{
++  ZaphodConsoleState	*zcs= (ZaphodConsoleState *)opaque;
++  int	release= keycode & 0x80;
++	if (release)
++	{
++		/* TODO: resetting cs_inkey on key release is risky if
++		 * systems without an IRQ sent on keypress don't poll
++		 * the port promptly enough. Do we want to implement key
++		 * repeat (in which case we start a timer elsewhere that
++		 * should get stopped here)?
++		 */
++		zcs->cs_inkey= 0;
++	}
++	else
++	{
++	  int	ch= keycode_to_asciilc[keycode & 0x7f];
++		zcs->cs_inkey= ch;
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: %s() stored keycode %d to inkey as ch=%02x\n", __func__, keycode, ch);
++#endif
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++		if (zcs->rxint_irq)
++			qemu_irq_raise(*zcs->rxint_irq);
++#endif
++	}
++}
++
++static
++void zaphod_keyboard_init(ZaphodConsoleState *zcs)
++{
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++
++	/* TODO: what happens re keycodes in non-GUI mode? */
++	qemu_add_kbd_event_handler(zaphod_put_keycode, zcs);
++
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++#endif	/* ZAPHOD_HAS_KEYBIO */
++
++
++
++void *zaphod_console_init(qemu_irq *irq)
++{
++  ZaphodConsoleState *zcs= qemu_mallocz(sizeof(ZaphodConsoleState));
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++
++	zcs->cs_inkey= 0;
++
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++	zcs->cpos_c= 0;
++	zcs->cpos_r= 0;
++#endif
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++	zcs->rxint_irq= irq;	/* can be NULL */
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++
++#ifdef ZAPHOD_HAS_KEYBIO
++	/* provide the inkey (ASCII) feed for zaphod_io_read() */
++	zaphod_keyboard_init(zcs);
++#endif	/* ZAPHOD_HAS_KEYBIO */
++
++#ifdef ZAPHOD_HAS_SERIALIO
++	zaphod_serial_init(zcs);
++#endif
++
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++	zaphod_consolegui_init(zcs);
++
++	zaphod_consolegui_invalidate_display(zcs);
++#endif
++
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++  return zcs;
++}
+diff -Nuraw qemu-0.12.4-unpatched/hw/zaphod_screen.c qemu-0.12.4+backport/hw/zaphod_screen.c
+--- qemu-0.12.4-unpatched/hw/zaphod_screen.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/hw/zaphod_screen.c	2026-12-19 16:33:10.747547479 +0000
+@@ -0,0 +1,434 @@
++/* "Zaphod" Z80 machine family for QEmu */
++/* Wm. Towle c. 2013-2020 */
++
++#include "hw/zaphod.h"
++
++#ifdef ZAPHOD_HAS_CONSOLEGUI
++
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++#include "qemu-timer.h"
++#endif
++
++#include "vgafont.h"		/* vgafont16 - 16x8 */
++#define FONT_HEIGHT	16
++#define FONT_WIDTH	8
++
++uint8_t zaphod_rgb_palette[][3]= {
++	{ 0x00, 0x00, 0x00 },	/* background - black */
++#if 0	/* TODO: green vs amber screen to indicate machine type */
++	{ 0xff, 0x91, 0x00 }	/* foreground - amber */
++#else
++	{ 0x05, 0xf3, 0x05 }	/* foreground - green */
++#endif
++};
++
++static inline void zaphod_render_pixel8_32(uint8_t *d, int linesize,
++			const uint8_t *glyph_ptr, int h)
++{
++	while (h--)
++	{
++	  uint8_t *destmem= d;
++	  uint8_t bitmask;
++
++	    for (bitmask= 0x80; bitmask; bitmask>>= 1)
++	    {
++		/* [for DEPTH=32, write 4 bytes (BGR+A) of fg/bg] */
++		*destmem++= (*glyph_ptr & bitmask)?
++			zaphod_rgb_palette[1][2] : zaphod_rgb_palette[0][2];
++		*destmem++= (*glyph_ptr & bitmask)?
++			zaphod_rgb_palette[1][1] : zaphod_rgb_palette[0][1];
++		*destmem++= (*glyph_ptr & bitmask)?
++			zaphod_rgb_palette[1][0] : zaphod_rgb_palette[0][0];
++		*destmem++= 0x00;
++	    }
++
++	    glyph_ptr++;
++	    d+= linesize;
++	}
++}
++
++static
++void zaphod_consolegui_drawchar(void *opaque, char ch, int row, int col)
++{
++  ZaphodConsoleState	*zcs= (ZaphodConsoleState *)opaque;
++  int			bypp= ((ds_get_bits_per_pixel(zcs->ds) + 7) >> 3);
++  const	uint8_t		*font_ptr;
++  uint8_t		*dmem;
++  int			r_incr, c_incr;
++
++#ifdef ZAPHOD_DEBUG
++//;fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++
++	if (!is_graphic_console())
++	{	/* Avoid rendering onto the HMI/serial console */
++		return;
++	}
++
++	if (bypp != 4)
++	{
++		fprintf(stderr, "DEBUG: %s() found unexpected bypp %d\n", __func__, bypp);
++	}
++	else if (is_surface_bgr(zcs->ds->surface))
++	{
++		fprintf(stderr, "DEBUG: %s() found unexpected BGR surface\n", __func__);
++	}
++
++	c_incr= FONT_WIDTH * bypp;
++	r_incr= FONT_HEIGHT * ds_get_linesize(zcs->ds);
++
++	dmem= ds_get_data(zcs->ds);
++	dmem+= col * c_incr;
++	dmem+= row * r_incr;
++
++#ifdef ZAPHOD_CONSOLE_TEST_COLOUR
++{
++  int			iy;
++	for (iy= 0; iy < FONT_HEIGHT; iy++)
++	{
++	  int ix;
++	    for (ix= 128; ix < 256; ix++)
++		switch (ix % 4)
++		{
++		case 0:
++			dmem[ix]= ix; break;	/* blue */
++		case 1:
++			dmem[ix]= ix; break;	/* green */
++		case 2:
++			dmem[ix]= ix; break;	/* red */
++		case 3:
++			dmem[ix]= 0x00; break;	/* alpha? */
++		}
++
++	    dmem+= ds_get_linesize(zcs->ds);
++	}
++}
++#endif
++	font_ptr= vgafont16 + FONT_HEIGHT * ch;
++	zaphod_render_pixel8_32(dmem, ds_get_linesize(zcs->ds), font_ptr, FONT_HEIGHT);
++
++#ifdef ZAPHOD_DEBUG
++//;fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++static void zaphod_consolegui_blink_cursor(void *opaque)
++{
++  ZaphodConsoleState *zcs= opaque;
++  uint8_t	*dmem;
++  int		bypp= ((ds_get_bits_per_pixel(zcs->ds) + 7) >> 3);
++  int		c_incr, r_incr;
++  int		ix, iy;
++
++	if (!is_graphic_console())
++	{	/* Avoid rendering onto the HMI/serial console */
++		return;
++	}
++
++	if (bypp != 4)
++	{
++		fprintf(stderr, "DEBUG: %s() found unexpected bypp %d\n", __func__, bypp);
++	}
++	else if (is_surface_bgr(zcs->ds->surface))
++	{
++		fprintf(stderr, "DEBUG: %s() found unexpected BGR surface\n", __func__);
++	}
++
++	c_incr= FONT_WIDTH * bypp;
++	r_incr= FONT_HEIGHT * ds_get_linesize(zcs->ds);
++
++	dmem= ds_get_data(zcs->ds);
++	dmem+= zcs->cpos_c * c_incr;
++	dmem+= zcs->cpos_r * r_incr;
++
++	for (ix= 0; ix < FONT_HEIGHT; ix++)
++	{
++	    if (bypp == 4)
++	    {	/* invert pixels in current character cell */
++		for (iy= 0; iy < FONT_WIDTH * bypp; iy+= bypp)
++		{
++		    *(dmem + iy)^= zaphod_rgb_palette[0][2] ^ zaphod_rgb_palette[1][2];
++		    *(dmem + iy+1)^= zaphod_rgb_palette[0][1] ^ zaphod_rgb_palette[1][1];
++		    *(dmem + iy+2)^= zaphod_rgb_palette[0][0] ^ zaphod_rgb_palette[1][0];
++		}
++	    }
++	    else
++	    {	/* FIXME: modifies RGB values, not pixels */
++		for (iy= 0; iy < FONT_WIDTH * bypp; iy++)
++		    *(dmem+ iy)^= 0xff;
++	    }
++	    dmem+= ds_get_linesize(zcs->ds);
++	}
++
++	/* track where we wrote to trigger partial update later */
++	if (zcs->ds_putchar_maxr < zcs->cpos_r)
++	    zcs->ds_putchar_maxr= zcs->cpos_r;
++	if (zcs->ds_putchar_maxc < zcs->cpos_c)
++	    zcs->ds_putchar_maxc= zcs->cpos_c;
++	if ((zcs->ds_putchar_minr == -1) || (zcs->ds_putchar_minr > zcs->cpos_r))
++	    zcs->ds_putchar_minr= zcs->cpos_r;
++	if ((zcs->ds_putchar_minc == -1) || (zcs->ds_putchar_minc > zcs->cpos_c))
++	    zcs->ds_putchar_minc= zcs->cpos_c;
++}
++#endif	/* ZAPHOD_CONSOLE_CURSOR_BLINK */
++
++static void zaphod_consolegui_update_display(void *opaque)
++{
++  ZaphodConsoleState	*zcs= (ZaphodConsoleState *)opaque;
++  int			dirty;
++#ifdef ZAPHOD_DEBUG
++	//fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++
++	if (!is_graphic_console())
++	{	/* Avoid rendering onto the HMI/serial console */
++		return;
++	}
++
++	dirty= zcs->ds_invalid
++		|| (zcs->ds_putchar_minr > -1);
++
++	if (dirty)
++	{
++	  int	minc= 0, minr= 0,
++		maxc, maxr;
++	  int	redraw_ulx= 0, redraw_uly= 0,
++		redraw_xsz, redraw_ysz;
++	  int	row, col;
++
++	    if (zcs->ds_invalid)	/* full blank requested */
++	    {
++		/* TODO: 'invalid' indicates "damage" (blanking?)
++		 * has occurred somewhere non-specific, and a full
++		 * redraw is required ...maybe forcibly blank the display
++		 * area first in this case?
++		    memset(ds_get_data(zcs->ds), 0,
++				bypp * ds_get_width(zcs->ds)
++					* ds_get_height(zcs->ds));
++		 */
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: Doing full-screen update because ds_invalid set\n");
++#endif
++		maxr= TEXT_ROWS - 1;
++		maxc= TEXT_COLS - 1;
++		redraw_xsz= ds_get_width(zcs->ds);
++		redraw_ysz= ds_get_height(zcs->ds);
++	    }
++	    else
++	    {
++#ifdef ZAPHOD_DEBUG
++		//fprintf(stderr, "DEBUG: Handling 'dirty' screen update with ds_invalid unset\n");
++#endif
++		minr= zcs->ds_putchar_minr;
++		maxr= zcs->ds_putchar_maxr;
++		minc= zcs->ds_putchar_minc;
++		maxc= zcs->ds_putchar_maxc;
++		redraw_ulx= minc * FONT_WIDTH;
++		redraw_uly= minr * FONT_HEIGHT;
++		redraw_xsz= (maxc - minc + 1) * FONT_WIDTH;
++		redraw_ysz= (maxr - minr + 1) * FONT_HEIGHT;
++	    }
++
++	    /* Ensure the region between min{c|r} and max{c|r} is a)
++	     * (re-)rendered and b) duplicated on screen. Font data
++	     * must start with a blank character at index 0
++	     */
++	    for (row= minr; row <= maxr; row++)
++		for (col= minc; col <= maxc; col++)
++		{
++		    zaphod_consolegui_drawchar(opaque,
++						zcs->char_grid[row][col],
++						row, col);
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++		    if ( (zcs->cs_blink_state == 1)
++			&& (row == zcs->cpos_r)
++			&& (col == zcs->cpos_c) )
++		    {
++			zaphod_consolegui_blink_cursor(zcs);
++		    }
++		}
++#endif
++
++	    dpy_update(zcs->ds, redraw_ulx,redraw_uly,
++				redraw_xsz,redraw_ysz);
++
++	    zcs->ds_invalid= 0;
++	    zcs->ds_putchar_minr= zcs->ds_putchar_maxr= -1;
++	    zcs->ds_putchar_minc= zcs->ds_putchar_maxc= -1;
++	}
++
++#ifdef ZAPHOD_DEBUG
++	//fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++
++void zaphod_consolegui_invalidate_display(void *opaque)
++{
++  ZaphodConsoleState *zcs= (ZaphodConsoleState *)opaque;
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++
++	zcs->ds_invalid= 1;		/* full redraw on next update */
++
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++
++void zaphod_consolegui_putchar(void *opaque, char ch)
++{
++  ZaphodConsoleState	*zcs= (ZaphodConsoleState *)opaque;
++#if 1	/* HACK */
++	/* TODO: Phil Brown's documentation states a desire to have
++	 * ANSI control codes but implements something else; Grant
++	 * Searle has a similar idea including the ability to handle
++	 * wide/tall characters and plot/unplot/toggle pixels
++	 */
++
++	if (!isprint(ch))
++	{
++	    int hn= (ch & 0xf0) >> 4, ln= (ch & 0x0f);
++
++	    zaphod_consolegui_putchar(opaque, '[');
++	    zaphod_consolegui_putchar(opaque, (hn < 10)? '0'+hn : 'A'+hn-10);
++	    zaphod_consolegui_putchar(opaque, (ln < 10)? '0'+ln : 'A'+ln-10);
++	    zaphod_consolegui_putchar(opaque, ']');
++	    ch= '*';
++	}
++#endif
++	zcs->char_grid[zcs->cpos_r][zcs->cpos_c]= ch;
++	/* TODO: is this draw important, or does the screen update code
++	 * do the right thing anyway now?
++	 */
++	zaphod_consolegui_drawchar(opaque, ch, zcs->cpos_r, zcs->cpos_c);
++
++	/* track where we wrote in case of partial update later */
++	if (zcs->ds_putchar_maxr < zcs->cpos_r)
++	    zcs->ds_putchar_maxr= zcs->cpos_r;
++	if (zcs->ds_putchar_maxc < zcs->cpos_c)
++	    zcs->ds_putchar_maxc= zcs->cpos_c;
++	if ((zcs->ds_putchar_minr == -1) || (zcs->ds_putchar_minr > zcs->cpos_r))
++	    zcs->ds_putchar_minr= zcs->cpos_r;
++	if ((zcs->ds_putchar_minc == -1) || (zcs->ds_putchar_minc > zcs->cpos_c))
++	    zcs->ds_putchar_minc= zcs->cpos_c;
++
++	if (++zcs->cpos_c == TEXT_COLS)
++	{
++	    zcs->cpos_c= 0;
++	    if (++zcs->cpos_r == TEXT_ROWS)
++	    {
++		int row, col;
++
++		/* We filled the display and should scroll/repaint it.
++		 * Sane implementation options include leaving the
++		 * cursor in the corner and scrolling on next print, or
++		 * working out in advance whether we're scrolling the
++		 * whole screen vs updating a large region
++		 */
++		for (row= 0; row < TEXT_ROWS - 1; row++)
++		    for (col= 0; col < TEXT_COLS; col++)
++			zcs->char_grid[row][col]= zcs->char_grid[row+1][col];
++		for (col= 0; col < TEXT_COLS; col++)
++			zcs->char_grid[TEXT_ROWS - 1][col]= 0;
++		zaphod_consolegui_invalidate_display(zcs);
++
++		zcs->cpos_r= TEXT_ROWS - 1;
++	    }
++	}
++
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++	if (zcs->cs_blink_state)	/* illuminate new cursor posn? */
++	    zaphod_consolegui_blink_cursor(zcs);
++#endif
++}
++
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++static void zaphod_consolegui_cursor_timer(void *opaque)
++{
++  ZaphodConsoleState *zcs= opaque;
++  int64_t next_time;
++
++	/* TODO: does CPU receive 50HZ interrupt? */
++
++	/* only approximately 50HZ */
++
++#if 1	/* pre-v0.12.5 */
++	next_time= qemu_get_clock(vm_clock) + muldiv64(1, get_ticks_per_sec(), 50);
++#else	/* v0.12.5+ */
++	next_time= qemu_get_clock_ms(vm_clock) + muldiv64(1000000000, 50, get_ticks_per_sec());
++#endif
++	qemu_mod_timer(zcs->cs_blink_timer, next_time);
++
++	if (++zcs->cs_blink_count == 16)	/* arbitrary on/off rate */
++	{
++#ifdef ZAPHOD_DEBUG
++	    fprintf(stderr, "DEBUG: timer -> cursor blink (state: %s)\n", zcs->cs_blink_state?"ON":"OFF");
++#endif
++	    zcs->cs_blink_count= 0;
++	    /* Now toggle the cursor illumination state (visually) */
++	    zaphod_consolegui_blink_cursor(zcs);
++	    zcs->cs_blink_state= !zcs->cs_blink_state;
++	}
++}
++
++static void zaphod_consolegui_cursor_init(ZaphodConsoleState *zcs)
++{
++#if 1	/* pre-v0.12.5 */
++  int64_t now= qemu_get_clock(vm_clock);
++	zcs->cs_blink_timer= qemu_new_timer(vm_clock, zaphod_consolegui_cursor_timer, zcs);
++#else	/* v0.12.5+ */
++  int64_t now= qemu_get_clock_ms(vm_clock);
++	zcs->cs_blink_timer= qemu_new_timer_ms(vm_clock, zaphod_consolegui_cursor_timer, zcs);
++#endif
++	qemu_mod_timer(zcs->cs_blink_timer, now);
++}
++#endif
++
++static void zaphod_consolegui_reset(ZaphodConsoleState *zcs)
++{
++  int	r, c;
++
++	for (r= 0; r < TEXT_ROWS; r++)
++	    for (c= 0; c < TEXT_COLS; c++)
++		zcs->char_grid[r][c]= 0;
++	zcs->ds_putchar_minr= zcs->ds_putchar_maxr= -1;
++	zcs->ds_putchar_minc= zcs->ds_putchar_maxc= -1;
++	zcs->cpos_c= 0;
++	zcs->cpos_r= 0;
++
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++	zcs->cs_blink_count= 0;
++	zcs->cs_blink_state= 1;
++#endif
++}
++
++void zaphod_consolegui_init(ZaphodConsoleState *zcs)
++{
++	zcs->ds= graphic_console_init(zaphod_consolegui_update_display,
++		zaphod_consolegui_invalidate_display,
++		NULL,	/* screen dump via ppm_save() */
++		NULL,	/* 'text update' */
++		zcs);
++	/* TODO: calls to zaphod_consolegui_invalidate_display() (eg. when
++	 * user switches to HMI and back) need to prompt a full redraw of
++	 * previous output
++	 */
++
++	/* TODO: console dimensions vary wildly due to LCD panels and
++	 * TV out vs monitor compatibility; Phil Brown calls his screen
++	 * "medium-res two-colour 24x80" (Amiga NTSC is usually 25x80
++	 * at 640x200 and PAL 32x80 at 640x256); Grant Searle's 2k RAM
++	 * ATmega328 is 25x80 at 160x100 (2x4 pixels per character cell).
++	 * See also ZX Spectrum (24x32 at 256x192)/PCW (32x90 at 720x256)
++	 */
++	qemu_console_resize(zcs->ds,
++		FONT_WIDTH * TEXT_COLS, FONT_HEIGHT * TEXT_ROWS);
++
++	zaphod_consolegui_reset(zcs);
++#ifdef ZAPHOD_CONSOLE_CURSOR_BLINK
++	zaphod_consolegui_cursor_init(zcs);
++#endif
++}
++#endif	/* ZAPHOD_HAS_CONSOLEGUI */
+diff -Nuraw qemu-0.12.4-unpatched/hw/zaphod_serial.c qemu-0.12.4+backport/hw/zaphod_serial.c
+--- qemu-0.12.4-unpatched/hw/zaphod_serial.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/hw/zaphod_serial.c	2026-12-19 15:26:42.141687705 +0000
+@@ -0,0 +1,48 @@
++/* "Zaphod" Z80 machine family for QEmu */
++/* Wm. Towle c. 2013-2020 */
++
++#include "hw/zaphod.h"
++
++#ifdef ZAPHOD_HAS_SERIALIO
++#include "qemu-char.h"	/* qemu_chr_add_handlers() */
++#include "sysemu.h"	/* serial_hds[] */
++
++static
++int zaphod_serio_can_receive(void *opaque)
++{
++	/* We can always store in zcs->inkey :) */
++	/* Maybe implement a FIFO queue? */
++	return 1;
++}
++
++static
++void zaphod_serio_receive(void *opaque, const uint8_t *buf, int len)
++{
++  ZaphodConsoleState	*zcs= (ZaphodConsoleState *)opaque;
++	zcs->cs_inkey= buf[0];
++
++#ifdef ZAPHOD_HAS_RXINT_IRQ
++	if (zcs->rxint_irq)
++		qemu_irq_raise(*zcs->rxint_irq);
++#endif	/* ZAPHOD_HAS_RXINT_IRQ */
++}
++
++void zaphod_serio_putchar(const unsigned char ch)
++{
++	qemu_chr_write(serial_hds[0], &ch, 1);
++}
++
++void zaphod_serial_init(ZaphodConsoleState *zcs)
++{
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Enter %s()\n", __func__);
++#endif
++	/* support read and write via "serial0" console */
++	qemu_chr_add_handlers(serial_hds[0],
++			zaphod_serio_can_receive, zaphod_serio_receive,
++			NULL, zcs);
++#ifdef ZAPHOD_DEBUG
++	fprintf(stderr, "DEBUG: Exit %s()\n", __func__);
++#endif
++}
++#endif	/* ZAPHOD_HAS_SERIALIO */
+diff -Nuraw qemu-0.12.4-unpatched/target-z80/TODO qemu-0.12.4+backport/target-z80/TODO
+--- qemu-0.12.4-unpatched/target-z80/TODO	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/target-z80/TODO	2026-12-19 15:13:21.674555786 +0000
+@@ -0,0 +1,13 @@
++TODO
++----
++
++- remove unused x86 code
++- allow execution from video RAM
++- don't accept interrupts immediately after EI
++- emulate I and R registers
++- GDB support
++- CP/M emulation
++- R800 emulation:
++  - TST instruction
++  - MULUB/MULUW flags
++  - flags 3 and 5
+diff -Nuraw qemu-0.12.4-unpatched/target-z80/cpu.h qemu-0.12.4+backport/target-z80/cpu.h
+--- qemu-0.12.4-unpatched/target-z80/cpu.h	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/target-z80/cpu.h	2026-12-19 18:14:49.599776374 +0000
+@@ -0,0 +1,236 @@
++/*
++ * Z80 virtual CPU header
++ *
++ *  Copyright (c) 2007-2009 Stuart Brady <stuart.brady@gmail.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston MA  02110-1301 USA
++ */
++#ifndef CPU_Z80_H
++#define CPU_Z80_H
++
++#include "config.h"
++
++#define TARGET_LONG_BITS 32
++
++/* target supports implicit self modifying code */
++#define TARGET_HAS_SMC
++/* support for self modifying code even if the modified instruction is
++   close to the modifying instruction */
++#define TARGET_HAS_PRECISE_SMC
++
++#define TARGET_HAS_ICE 1
++
++#define ELF_MACHINE	EM_NONE
++
++#define CPUState struct CPUZ80State
++
++#include "cpu-defs.h"
++
++#include "softfloat.h"
++
++/* Z80 registers */
++
++#define R_A     0
++#define R_F     1
++
++#define R_BC    2
++#define R_DE    3
++#define R_HL    4
++#define R_IX    5
++#define R_IY    6
++#define R_SP    7
++
++#define R_I     8
++#define R_R     9
++
++#define R_AX    10
++#define R_FX    11
++#define R_BCX   12
++#define R_DEX   13
++#define R_HLX   14
++#define R_PC    15 // LLL: this didn't exist in the original z80 qemu target
++#define CPU_NB_REGS 16
++
++/* flags masks */
++#define CC_C   	0x0001
++#define CC_N    0x0002
++#define CC_P 	0x0004
++#define CC_X 	0x0008
++#define CC_H	0x0010
++#define CC_Y 	0x0020
++#define CC_Z	0x0040
++#define CC_S    0x0080
++
++/* hidden flags - used internally by qemu to represent additional cpu
++   states. Only the CPL and INHIBIT_IRQ are not redundant. We avoid
++   using the IOPL_MASK, TF_MASK and VM_MASK bit position to ease oring
++   with eflags. */
++/* current cpl */
++#define HF_CPL_SHIFT         0
++/* true if soft mmu is being used */
++#define HF_SOFTMMU_SHIFT     2
++/* true if hardware interrupts must be disabled for next instruction */
++#define HF_INHIBIT_IRQ_SHIFT 3
++/* 16 or 32 segments */
++#define HF_CS32_SHIFT        4
++#define HF_SS32_SHIFT        5
++/* zero base for DS, ES and SS : can be '0' only in 32 bit CS segment */
++#define HF_ADDSEG_SHIFT      6
++/* copy of CR0.PE (protected mode) */
++#define HF_PE_SHIFT          7
++#define HF_TF_SHIFT          8 /* must be same as eflags */
++#define HF_MP_SHIFT          9 /* the order must be MP, EM, TS */
++#define HF_EM_SHIFT         10
++#define HF_TS_SHIFT         11
++#define HF_IOPL_SHIFT       12 /* must be same as eflags */
++#define HF_LMA_SHIFT        14 /* only used on x86_64: long mode active */
++#define HF_CS64_SHIFT       15 /* only used on x86_64: 64 bit code segment  */
++#define HF_OSFXSR_SHIFT     16 /* CR4.OSFXSR */
++#define HF_VM_SHIFT         17 /* must be same as eflags */
++#define HF_SMM_SHIFT        19 /* CPU in SMM mode */
++
++#define HF_CPL_MASK          (3 << HF_CPL_SHIFT)
++#define HF_SOFTMMU_MASK      (1 << HF_SOFTMMU_SHIFT)
++#define HF_INHIBIT_IRQ_MASK  (1 << HF_INHIBIT_IRQ_SHIFT)
++#define HF_CS32_MASK         (1 << HF_CS32_SHIFT)
++#define HF_SS32_MASK         (1 << HF_SS32_SHIFT)
++#define HF_ADDSEG_MASK       (1 << HF_ADDSEG_SHIFT)
++#define HF_PE_MASK           (1 << HF_PE_SHIFT)
++#define HF_TF_MASK           (1 << HF_TF_SHIFT)
++#define HF_MP_MASK           (1 << HF_MP_SHIFT)
++#define HF_EM_MASK           (1 << HF_EM_SHIFT)
++#define HF_TS_MASK           (1 << HF_TS_SHIFT)
++#define HF_LMA_MASK          (1 << HF_LMA_SHIFT)
++#define HF_CS64_MASK         (1 << HF_CS64_SHIFT)
++#define HF_OSFXSR_MASK       (1 << HF_OSFXSR_SHIFT)
++#define HF_SMM_MASK          (1 << HF_SMM_SHIFT)
++
++//#define EXCP00_DIVZ	0
++//#define EXCP01_SSTP	1
++//#define EXCP02_NMI	2
++//#define EXCP03_INT3	3
++//#define EXCP04_INTO	4
++//#define EXCP05_BOUND	5
++#define EXCP06_ILLOP	6
++//#define EXCP07_PREX	7
++//#define EXCP08_DBLE	8
++//#define EXCP09_XERR	9
++//#define EXCP0A_TSS	10
++//#define EXCP0B_NOSEG	11
++//#define EXCP0C_STACK	12
++//#define EXCP0D_GPF	13
++//#define EXCP0E_PAGE	14	/* [WmT] relevant for 128K Spectrum? */
++//#define EXCP10_COPR	16
++//#define EXCP11_ALGN	17
++//#define EXCP12_MCHK	18
++#define EXCP_KERNEL_TRAP	19
++
++#define CPUState struct CPUZ80State
++
++#include "cpu-defs.h"
++
++#define NB_MMU_MODES 2
++
++typedef struct CPUZ80State {
++#if 1	/* was: TARGET_LONG_BITS > HOST_LONG_BITS
++	 * but can't compile earlier else cases
++	 */
++    /* temporaries if we cannot store them in host registers */
++    target_ulong t0, t1;
++#endif
++    target_ulong a0;
++
++    CPU_COMMON
++
++    int model;
++
++    /* Z80 registers */
++    uint16_t pc;
++
++    target_ulong regs[CPU_NB_REGS];
++
++    int iff1;
++    int iff2;
++    int imode;
++
++    target_ulong (*mapaddr)(target_ulong addr);
++
++    /* emulator internal eflags handling */
++    uint32_t hflags; /* hidden flags, see HF_xxx constants */
++
++    target_ulong cr[5]; /* NOTE: cr1 is unused */
++
++    /* exception/interrupt handling */
++    int error_code;
++    int exception_is_int;
++    target_ulong exception_next_pc;
++} CPUZ80State;
++
++CPUZ80State *cpu_z80_init(const char *cpu_model);
++void cpu_z80_close(CPUZ80State *env);
++void z80_cpu_list (FILE *f, int (*cpu_fprintf)(FILE *f, const char *fmt,
++                                                 ...));
++void z80_translate_init(void);
++int cpu_z80_exec(CPUZ80State *s);
++
++#define Z80_CPU_Z80  1
++#define Z80_CPU_R800 2
++
++struct siginfo;
++int cpu_z80_signal_handler(int host_signum, void *pinfo,
++                           void *puc);
++
++#define TARGET_PAGE_BITS 12
++
++/* helper.c */
++int cpu_z80_handle_mmu_fault(CPUZ80State *env, target_ulong addr,
++                             int is_write1, int mmu_idx, int is_softmmu);
++#define cpu_handle_mmu_fault cpu_z80_handle_mmu_fault
++
++#define cpu_init cpu_z80_init
++#define cpu_exec cpu_z80_exec
++#define cpu_signal_handler cpu_z80_signal_handler
++
++/* MMU modes definitions */
++#define MMU_MODE0_SUFFIX _kernel
++#define MMU_MODE1_SUFFIX _user
++#define MMU_USER_IDX 1
++
++static inline int cpu_mmu_index (CPUState *env)
++{
++    /* see i386? returns 1 or 0 depending on HF_CPL_MASK setting:
++     *	return (env->hflags & HF_CPL_MASK) == 3 ? 1 : 0;
++     */
++    return 0;
++}
++
++#include "cpu-all.h"
++#include "exec-all.h"
++
++static inline void cpu_pc_from_tb(CPUState *env, TranslationBlock *tb)
++{
++    env->pc = tb->pc;
++    env->hflags = tb->flags;
++}
++
++static inline void cpu_get_tb_cpu_state(CPUState *env, target_ulong *pc,
++                                        target_ulong *cs_base, int *flags)
++{
++    *pc = env->pc;
++    *cs_base = 0;
++    *flags = env->hflags;
++}
++
++#endif /* CPU_Z80_H */
+diff -Nuraw qemu-0.12.4-unpatched/target-z80/exec.h qemu-0.12.4+backport/target-z80/exec.h
+--- qemu-0.12.4-unpatched/target-z80/exec.h	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/target-z80/exec.h	2026-12-19 15:13:21.674555786 +0000
+@@ -0,0 +1,196 @@
++/*
++ * Z80 execution defines
++ *
++ *  Copyright (c) 2007-2009 Stuart Brady <stuart.brady@gmail.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston MA  02110-1301 USA
++ */
++#include "config.h"
++#include "dyngen-exec.h"
++
++#define TARGET_LONG_BITS 32
++
++#include "cpu-defs.h"
++
++/* at least 4 register variables are defined */
++register struct CPUZ80State *env asm(AREG0);
++
++#if TARGET_LONG_BITS > HOST_LONG_BITS
++
++/* no registers can be used */
++#define T0 (env->t0)
++#define T1 (env->t1)
++
++#else
++
++/* XXX: use unsigned long instead of target_ulong - better code will
++   be generated for 64 bit CPUs */
++register target_ulong T0 asm(AREG1);
++register target_ulong T1 asm(AREG2);
++
++#endif /* ! (TARGET_LONG_BITS > HOST_LONG_BITS) */
++
++#define A0 (env->a0)
++
++#define A   (env->regs[R_A])
++#define F   (env->regs[R_F])
++#define BC  (env->regs[R_BC])
++#define DE  (env->regs[R_DE])
++#define HL  (env->regs[R_HL])
++#define IX  (env->regs[R_IX])
++#define IY  (env->regs[R_IY])
++#define SP  (env->regs[R_SP])
++#define I   (env->regs[R_I])
++#define R   (env->regs[R_R])
++#define AX  (env->regs[R_AX])
++#define FX  (env->regs[R_FX])
++#define BCX (env->regs[R_BCX])
++#define DEX (env->regs[R_DEX])
++#define HLX (env->regs[R_HLX])
++
++#define PC  (env->pc)
++
++#include "cpu.h"
++#include "exec-all.h"
++
++void do_interrupt(CPUZ80State *env);
++void raise_interrupt(int intno, int is_int, int error_code,
++                     int next_eip_addend);
++void raise_exception_err(int exception_index, int error_code);
++void raise_exception(int exception_index);
++
++#if !defined(CONFIG_USER_ONLY)
++
++#include "softmmu_exec.h"
++
++#endif /* !defined(CONFIG_USER_ONLY) */
++
++extern const uint8_t parity_table[256];
++
++static inline void env_to_regs(void)
++{
++#ifdef reg_A
++    A = env->regs[R_A];
++#endif
++#ifdef reg_F
++    F = env->regs[R_F];
++#endif
++#ifdef reg_BC
++    BC = env->regs[R_BC];
++#endif
++#ifdef reg_DE
++    DE = env->regs[R_DE];
++#endif
++#ifdef reg_HL
++    HL = env->regs[R_HL];
++#endif
++#ifdef reg_IX
++    IX = env->regs[R_IX];
++#endif
++#ifdef reg_IY
++    IY = env->regs[R_IY];
++#endif
++#ifdef reg_SP
++    SP = env->regs[R_SP];
++#endif
++#ifdef reg_I
++    I = env->regs[R_I];
++#endif
++#ifdef reg_R
++    R = env->regs[R_R];
++#endif
++#ifdef reg_AX
++    AX = env->regs[R_AX];
++#endif
++#ifdef reg_FX
++    FX = env->regs[R_FX];
++#endif
++#ifdef reg_BCX
++    BCX = env->regs[R_BCX];
++#endif
++#ifdef reg_DEX
++    DEX = env->regs[R_DEX];
++#endif
++#ifdef reg_HLX
++    HLX = env->regs[R_HLX];
++#endif
++}
++
++static inline void regs_to_env(void)
++{
++#ifdef reg_A
++    env->regs[R_A] = A;
++#endif
++#ifdef reg_F
++    env->regs[R_F] = F;
++#endif
++#ifdef reg_BC
++    env->regs[R_BC] = BC;
++#endif
++#ifdef reg_DE
++    env->regs[R_DE] = DE;
++#endif
++#ifdef reg_HL
++    env->regs[R_HL] = HL;
++#endif
++#ifdef reg_IX
++    env->regs[R_IX] = IX;
++#endif
++#ifdef reg_IY
++    env->regs[R_IY] = IY;
++#endif
++#ifdef reg_SP
++    env->regs[R_SP] = SP;
++#endif
++#ifdef reg_I
++    env->regs[R_I] = I;
++#endif
++#ifdef reg_R
++    env->regs[R_R] = R;
++#endif
++#ifdef reg_AX
++    env->regs[R_AX] = AX;
++#endif
++#ifdef reg_FX
++    env->regs[R_FX] = FX;
++#endif
++#ifdef reg_BCX
++    env->regs[R_BCX] = BCX;
++#endif
++#ifdef reg_DEX
++    env->regs[R_DEX] = DEX;
++#endif
++#ifdef reg_HLX
++    env->regs[R_HLX] = HLX;
++#endif
++}
++
++static inline int cpu_has_work(CPUState *env)
++{
++    return env->interrupt_request & CPU_INTERRUPT_HARD;
++}
++
++static inline int cpu_halted(CPUState *env)
++{
++    if (!env->halted) {
++        return 0;
++    }
++    //printf("%s: at PC 0x%x halted == %d, irq %d\n",__FUNCTION__, env->pc, env->halted,env->interrupt_request);
++    if (cpu_has_work(env)) {
++        env->halted = 0;
++        return 0;
++    }
++    return EXCP_HALTED;
++}
+diff -Nuraw qemu-0.12.4-unpatched/target-z80/genreg_template.h qemu-0.12.4+backport/target-z80/genreg_template.h
+--- qemu-0.12.4-unpatched/target-z80/genreg_template.h	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/target-z80/genreg_template.h	2026-12-19 15:13:21.674555786 +0000
+@@ -0,0 +1,65 @@
++/*
++ * Z80 translation (templates for various register related operations)
++ *
++ *  Copyright (c) 2007-2009 Stuart Brady <stuart.brady@gmail.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston MA  02110-1301 USA
++ */
++
++/* Loads */
++
++static inline void glue(gen_movb_v_,REGHIGH)(TCGv v)
++{
++    tcg_gen_ld8u_tl(v, cpu_env,
++                    offsetof(CPUState, regs[glue(R_,REGPAIR)]) +
++                                            BYTE_OFFSET(cpu_env->regs[], 1));
++}
++
++static inline void glue(gen_movb_v_,REGLOW)(TCGv v)
++{
++    tcg_gen_ld8u_tl(v, cpu_env,
++                    offsetof(CPUState, regs[glue(R_,REGPAIR)]) +
++                                            BYTE_OFFSET(cpu_env->regs[], 0));
++}
++
++static inline void glue(gen_movw_v_,REGPAIR)(TCGv v)
++{
++    tcg_gen_ld16u_tl(v, cpu_env,
++                     offsetof(CPUState, regs[glue(R_,REGPAIR)]) +
++                                             WORD_OFFSET(cpu_env->regs[], 0));
++}
++
++/* Stores */
++
++static inline void glue(glue(gen_movb_,REGHIGH),_v)(TCGv v)
++{
++    tcg_gen_st8_tl(v, cpu_env,
++                   offsetof(CPUState, regs[glue(R_,REGPAIR)]) +
++                                           BYTE_OFFSET(cpu_env->regs[], 1));
++}
++
++static inline void glue(glue(gen_movb_,REGLOW),_v)(TCGv v)
++{
++    tcg_gen_st8_tl(v, cpu_env,
++                   offsetof(CPUState, regs[glue(R_,REGPAIR)]) +
++                                           BYTE_OFFSET(cpu_env->regs[], 0));
++}
++
++static inline void glue(glue(gen_movw_,REGPAIR),_v)(TCGv v)
++{
++    tcg_gen_st16_tl(v, cpu_env,
++                    offsetof(CPUState, regs[glue(R_,REGPAIR)]) +
++                                            WORD_OFFSET(cpu_env->regs[], 0));
++}
+diff -Nuraw qemu-0.12.4-unpatched/target-z80/genreg_template_af.h qemu-0.12.4+backport/target-z80/genreg_template_af.h
+--- qemu-0.12.4-unpatched/target-z80/genreg_template_af.h	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/target-z80/genreg_template_af.h	2026-12-19 15:13:21.674555786 +0000
+@@ -0,0 +1,83 @@
++/*
++ * Z80 translation (templates for various register related operations)
++ *
++ *  Copyright (c) 2007-2009 Stuart Brady <stuart.brady@gmail.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston MA  02110-1301 USA
++ */
++
++/* Loads */
++
++static inline void glue(gen_movw_v_,REGPAIR)(TCGv v)
++{
++    TCGv tmp1 = tcg_temp_new();
++
++    tcg_gen_ld8u_tl(tmp1, cpu_env,
++                    offsetof(CPUState, regs[glue(R_,REGHIGH)]) +
++                                            BYTE_OFFSET(cpu_env->regs[], 0));
++    tcg_gen_shli_tl(tmp1, tmp1, 8);
++    tcg_gen_ld8u_tl(v, cpu_env,
++                    offsetof(CPUState, regs[glue(R_,REGLOW)]) +
++                                            BYTE_OFFSET(cpu_env->regs[], 0));
++    tcg_gen_or_tl(v, tmp1, v);
++
++    tcg_temp_free(tmp1);
++}
++
++static inline void glue(gen_movb_v_,REGHIGH)(TCGv v)
++{
++    tcg_gen_ld8u_tl(v, cpu_env,
++                    offsetof(CPUState, regs[glue(R_,REGHIGH)]) +
++                                            BYTE_OFFSET(cpu_env->regs[], 0));
++}
++
++static inline void glue(gen_movb_v_,REGLOW)(TCGv v)
++{
++    tcg_gen_ld8u_tl(v, cpu_env,
++                    offsetof(CPUState, regs[glue(R_,REGLOW)]) +
++                                            BYTE_OFFSET(cpu_env->regs[], 0));
++}
++
++/* Stores */
++
++static inline void glue(glue(gen_movw_,REGPAIR),_v)(TCGv v)
++{
++    TCGv tmp1 = tcg_temp_new();
++
++    tcg_gen_shri_tl(tmp1, v, 8);
++    tcg_gen_st8_tl(tmp1, cpu_env,
++                   offsetof(CPUState, regs[glue(R_,REGHIGH)]) +
++                                           BYTE_OFFSET(cpu_env->regs[], 0));
++    tcg_gen_ext8u_tl(tmp1, v);
++    tcg_gen_st8_tl(tmp1, cpu_env,
++                   offsetof(CPUState, regs[glue(R_,REGLOW)]) +
++                                           BYTE_OFFSET(cpu_env->regs[], 0));
++
++    tcg_temp_free(tmp1);
++}
++
++static inline void glue(glue(gen_movb_,REGHIGH),_v)(TCGv v)
++{
++    tcg_gen_st8_tl(v, cpu_env,
++                   offsetof(CPUState, regs[glue(R_,REGHIGH)]) +
++                                           BYTE_OFFSET(cpu_env->regs[], 0));
++}
++
++static inline void glue(glue(gen_movb_,REGLOW),_v)(TCGv v)
++{
++    tcg_gen_st8_tl(v, cpu_env,
++                   offsetof(CPUState, regs[glue(R_,REGLOW)]) +
++                                           BYTE_OFFSET(cpu_env->regs[], 0));
++}
+diff -Nuraw qemu-0.12.4-unpatched/target-z80/helper.c qemu-0.12.4+backport/target-z80/helper.c
+--- qemu-0.12.4-unpatched/target-z80/helper.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/target-z80/helper.c	2026-12-19 16:33:10.747547479 +0000
+@@ -0,0 +1,222 @@
++/*
++ * Z80 helpers (without register variable usage)
++ *
++ *  Copyright (c) 2007 Stuart Brady <stuart.brady@gmail.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston MA  02110-1301 USA
++ */
++#include <stdarg.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <string.h>
++#include <inttypes.h>
++#include <signal.h>
++
++#include "cpu.h"
++#include "exec-all.h"
++#include "qemu-common.h"
++
++//#define DEBUG_MMU
++
++static int cpu_z80_find_by_name(const char *name);
++
++CPUZ80State *cpu_z80_init(const char *model)
++{
++    CPUZ80State *env;
++    static int inited;
++    int id;
++
++    id = cpu_z80_find_by_name(model);
++    if (id == 0) {
++        return NULL;
++    }
++    env = qemu_mallocz(sizeof(CPUZ80State));
++    cpu_exec_init(env);
++
++    /* init various static tables */
++    if (!inited) {
++        inited = 1;
++        z80_translate_init();
++    }
++    env->model = id;
++    cpu_reset(env);
++    qemu_init_vcpu(env);
++    return env;
++}
++
++typedef struct {
++    int id;
++    const char *name;
++} Z80CPUModel;
++
++static const Z80CPUModel z80_cpu_names[] = {
++    { Z80_CPU_Z80,  "z80" },
++    { Z80_CPU_R800, "r800" },
++    { 0, NULL }
++};
++
++void z80_cpu_list(FILE *f, int (*cpu_fprintf)(FILE *f, const char *fmt, ...))
++{
++    int i;
++
++    (*cpu_fprintf)(f, "Available CPUs:\n");
++    for (i = 0; z80_cpu_names[i].name; i++) {
++        (*cpu_fprintf)(f, "  %s\n", z80_cpu_names[i].name);
++    }
++}
++
++/* return 0 if not found */
++static int cpu_z80_find_by_name(const char *name)
++{
++    int i;
++    int id;
++
++    id = 0;
++    for (i = 0; z80_cpu_names[i].name; i++) {
++        if (strcmp(name, z80_cpu_names[i].name) == 0) {
++            id = z80_cpu_names[i].id;
++            break;
++        }
++    }
++    return id;
++}
++
++/* NOTE: must be called outside the CPU execute loop */
++void cpu_reset(CPUZ80State *env)
++{
++    if (qemu_loglevel_mask(CPU_LOG_RESET)) {
++        qemu_log("CPU Reset (CPU %d)\n", env->cpu_index);
++        log_cpu_state(env, 0);
++    }
++
++    memset(env, 0, offsetof(CPUZ80State, breakpoints));
++
++    tlb_flush(env, 1);
++
++    /* init to reset state */
++
++#ifdef CONFIG_SOFTMMU
++    env->hflags |= HF_SOFTMMU_MASK;
++#endif
++
++    env->pc = 0x0000;
++    env->iff1 = 0;
++    env->iff2 = 0;
++    env->imode = 0;
++    env->regs[R_A] = 0xff;
++    env->regs[R_F] = 0xff;
++    env->regs[R_SP] = 0xffff;
++}
++
++void cpu_z80_close(CPUZ80State *env)
++{
++#if 0	/* upstream previous (pre-0.12.x) */
++    free(env);
++#else
++    qemu_free(env);
++#endif
++}
++
++/***********************************************************/
++/* x86 debug */
++
++void cpu_dump_state(CPUState *env, FILE *f,
++                    int (*cpu_fprintf)(FILE *f, const char *fmt, ...),
++                    int flags)
++{
++    int fl = env->regs[R_F];
++
++    cpu_fprintf(f, "AF =%04x BC =%04x DE =%04x HL =%04x IX=%04x\n"
++                   "AF'=%04x BC'=%04x DE'=%04x HL'=%04x IY=%04x\n"
++                   "PC =%04x SP =%04x F=[%c%c%c%c%c%c%c%c]\n"
++                   "IM=%i IFF1=%i IFF2=%i I=%02x R=%02x\n",
++                   (env->regs[R_A] << 8) | env->regs[R_F],
++                   env->regs[R_BC],
++                   env->regs[R_DE],
++                   env->regs[R_HL],
++                   env->regs[R_IX],
++                   (env->regs[R_AX] << 8) | env->regs[R_FX],
++                   env->regs[R_BCX],
++                   env->regs[R_DEX],
++                   env->regs[R_HLX],
++                   env->regs[R_IY],
++                   env->pc, /* pc == -1 ? env->pc : pc, */
++                   env->regs[R_SP],
++                   fl & 0x80 ? 'S' : '-',
++                   fl & 0x40 ? 'Z' : '-',
++                   fl & 0x20 ? 'Y' : '-',
++                   fl & 0x10 ? 'H' : '-',
++                   fl & 0x08 ? 'X' : '-',
++                   fl & 0x04 ? 'P' : '-',
++                   fl & 0x02 ? 'N' : '-',
++                   fl & 0x01 ? 'C' : '-',
++                   env->imode, env->iff1, env->iff2, env->regs[R_I], env->regs[R_R]);
++}
++
++/***********************************************************/
++static void cpu_z80_flush_tlb(CPUZ80State *env, target_ulong addr)
++{
++    tlb_flush_page(env, addr);
++}
++
++/* return value:
++   -1 = cannot handle fault
++   0  = nothing more to do
++   1  = generate PF fault
++   2  = soft MMU activation required for this block
++*/
++int cpu_z80_handle_mmu_fault(CPUZ80State *env, target_ulong addr,
++                             int is_write1, int mmu_idx, int is_softmmu)
++{
++    int prot, page_size, ret, is_write;
++    unsigned long paddr, page_offset;
++    target_ulong vaddr, virt_addr;
++    int is_user = 0;
++
++#if defined(DEBUG_MMU)
++    printf("MMU fault: addr=" TARGET_FMT_lx " w=%d u=%d pc=" TARGET_FMT_lx "\n",
++           addr, is_write1, mmu_idx, env->pc);
++#endif
++    is_write = is_write1 & 1;
++
++    virt_addr = addr & TARGET_PAGE_MASK;
++    prot = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
++    page_size = TARGET_PAGE_SIZE;
++
++    if (env->mapaddr) {
++        addr = env->mapaddr(addr);
++    }
++    page_offset = (addr & TARGET_PAGE_MASK) & (page_size - 1);
++    paddr = (addr & TARGET_PAGE_MASK) + page_offset;
++    vaddr = virt_addr + page_offset;
++
++    ret = tlb_set_page_exec(env, vaddr, paddr, prot, is_user, is_softmmu);
++    return ret;
++}
++
++target_phys_addr_t cpu_get_phys_page_debug(CPUState *env, target_ulong addr)
++{
++    uint32_t pte, paddr, page_offset, page_size;
++
++    pte = addr;
++    page_size = TARGET_PAGE_SIZE;
++
++    if (env->mapaddr) {
++        addr = env->mapaddr(addr);
++    }
++    page_offset = (addr & TARGET_PAGE_MASK) & (page_size - 1);
++    paddr = (pte & TARGET_PAGE_MASK) + page_offset;
++    return paddr;
++}
+diff -Nuraw qemu-0.12.4-unpatched/target-z80/helper.h qemu-0.12.4+backport/target-z80/helper.h
+--- qemu-0.12.4-unpatched/target-z80/helper.h	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/target-z80/helper.h	2026-12-19 15:13:21.674555786 +0000
+@@ -0,0 +1,89 @@
++#include "def-helper.h"
++
++DEF_HELPER_0(debug, void)
++DEF_HELPER_1(raise_exception, void, i32)
++DEF_HELPER_0(set_inhibit_irq, void)
++DEF_HELPER_0(reset_inhibit_irq, void)
++
++DEF_HELPER_1(movl_pc_im, void, i32)
++
++DEF_HELPER_0(halt, void)
++
++/* In / Out */
++DEF_HELPER_1(in_T0_im, void, i32)
++DEF_HELPER_0(in_T0_bc_cc, void)
++DEF_HELPER_1(out_T0_im, void, i32)
++DEF_HELPER_0(out_T0_bc, void)
++
++/* Misc */
++DEF_HELPER_1(bit_T0, void, i32)
++DEF_HELPER_0(jmp_T0, void)
++DEF_HELPER_2(djnz, void, i32, i32)
++
++/* 8-bit arithmetic */
++DEF_HELPER_0(add_cc, void)
++DEF_HELPER_0(adc_cc, void)
++DEF_HELPER_0(sub_cc, void)
++DEF_HELPER_0(sbc_cc, void)
++DEF_HELPER_0(and_cc, void)
++DEF_HELPER_0(xor_cc, void)
++DEF_HELPER_0(or_cc, void)
++DEF_HELPER_0(cp_cc, void)
++
++/* Rotation/shifts */
++DEF_HELPER_0(rlc_T0_cc, void)
++DEF_HELPER_0(rrc_T0_cc, void)
++DEF_HELPER_0(rl_T0_cc, void)
++DEF_HELPER_0(rr_T0_cc, void)
++DEF_HELPER_0(sla_T0_cc, void)
++DEF_HELPER_0(sra_T0_cc, void)
++DEF_HELPER_0(sll_T0_cc, void)
++DEF_HELPER_0(srl_T0_cc, void)
++DEF_HELPER_0(rld_cc, void)
++DEF_HELPER_0(rrd_cc, void)
++
++/* Block instructions */
++DEF_HELPER_0(bli_ld_inc_cc, void)
++DEF_HELPER_0(bli_ld_dec_cc, void)
++DEF_HELPER_1(bli_ld_rep, void, i32)
++DEF_HELPER_0(bli_cp_cc, void)
++DEF_HELPER_0(bli_cp_inc_cc, void)
++DEF_HELPER_0(bli_cp_dec_cc, void)
++DEF_HELPER_1(bli_cp_rep, void, i32)
++DEF_HELPER_1(bli_io_T0_inc, void, i32)
++DEF_HELPER_1(bli_io_T0_dec, void, i32)
++DEF_HELPER_1(bli_io_rep, void, i32)
++
++/* Misc */
++DEF_HELPER_0(rlca_cc, void)
++DEF_HELPER_0(rrca_cc, void)
++DEF_HELPER_0(rla_cc, void)
++DEF_HELPER_0(rra_cc, void)
++DEF_HELPER_0(daa_cc, void)
++DEF_HELPER_0(cpl_cc, void)
++DEF_HELPER_0(scf_cc, void)
++DEF_HELPER_0(ccf_cc, void)
++DEF_HELPER_0(neg_cc, void)
++
++/* 16-bit arithmetic */
++DEF_HELPER_0(sbcw_T0_T1_cc, void)
++DEF_HELPER_0(addw_T0_T1_cc, void)
++DEF_HELPER_0(adcw_T0_T1_cc, void)
++DEF_HELPER_0(incb_T0_cc, void)
++DEF_HELPER_0(decb_T0_cc, void)
++
++/* Interrupt handling / IR registers */
++DEF_HELPER_1(imode, void, i32)
++DEF_HELPER_0(ei, void)
++DEF_HELPER_0(di, void)
++DEF_HELPER_0(ri, void)
++DEF_HELPER_0(ld_R_A, void)
++DEF_HELPER_0(ld_I_A, void)
++DEF_HELPER_0(ld_A_R, void)
++DEF_HELPER_0(ld_A_I, void)
++
++/* R800 */
++DEF_HELPER_0(mulub_cc, void)
++DEF_HELPER_0(muluw_cc, void)
++
++#include "def-helper.h"
+diff -Nuraw qemu-0.12.4-unpatched/target-z80/machine.c qemu-0.12.4+backport/target-z80/machine.c
+--- qemu-0.12.4-unpatched/target-z80/machine.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/target-z80/machine.c	2026-12-19 15:13:21.674555786 +0000
+@@ -0,0 +1,11 @@
++#include "hw/hw.h"
++#include "hw/boards.h"
++
++void cpu_save(QEMUFile *f, void *opaque)
++{
++}
++
++int cpu_load(QEMUFile *f, void *opaque, int version_id)
++{
++    return 0;
++}
+diff -Nuraw qemu-0.12.4-unpatched/target-z80/op_helper.c qemu-0.12.4+backport/target-z80/op_helper.c
+--- qemu-0.12.4-unpatched/target-z80/op_helper.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/target-z80/op_helper.c	2026-12-19 16:33:10.747547479 +0000
+@@ -0,0 +1,967 @@
++/*
++ * Z80 helpers
++ *
++ *  Copyright (c) 2007 Stuart Brady <stuart.brady@gmail.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston MA  02110-1301 USA
++ */
++#include "exec.h"
++#include "helper.h"
++
++const uint8_t parity_table[256] = {
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
++    0, CC_P, CC_P, 0, CC_P, 0, 0, CC_P,
++};
++
++void do_interrupt(CPUZ80State *env)
++{
++// printf("z80: do_interrupt()\n");
++
++    if (!env->iff1) {
++        return;
++    }
++
++    env->iff1 = 0;
++    env->iff2 = 0; /* XXX: Unchanged for NMI */
++
++    {
++        target_ulong sp;
++        sp = (uint16_t)(env->regs[R_SP] - 2);
++        env->regs[R_SP] = sp;
++        stw_kernel(sp, env->pc);
++    }
++
++    /* IM0 = execute data on bus (0xff == rst $38) */
++    /* IM1 = execute rst $38 (ROM uses this)*/
++    /* IM2 = indirect jump -- address is held at (I << 8) | DATA */
++
++    /* value on data bus is 0xff for the zx spectrum */
++
++    /* when an interrupt occurs, iff1 and iff2 are reset, disabling interrupts */
++    /* when an NMI occurs, iff1 is reset. iff2 is left unchanged */
++
++    uint8_t d;
++    switch (env->imode) {
++    case 0:
++        /* XXX: assuming 0xff on data bus */
++    case 1:
++        env->pc = 0x0038;
++        break;
++    case 2:
++        /* XXX: assuming 0xff on data bus */
++        d = 0xff;
++        env->pc = lduw_kernel((env->regs[R_I] << 8) | d);
++        break;
++    }
++}
++
++/*
++ * Signal an interruption. It is executed in the main CPU loop.
++ * is_int is TRUE if coming from the int instruction. next_eip is the
++ * EIP value AFTER the interrupt instruction. It is only relevant if
++ * is_int is TRUE.
++ */
++void raise_interrupt(int intno, int is_int, int error_code,
++                     int next_eip_addend)
++{
++    env->exception_index = intno;
++    env->error_code = error_code;
++    env->exception_is_int = is_int;
++    env->exception_next_pc = env->pc + next_eip_addend;
++    cpu_loop_exit();
++}
++
++/* same as raise_exception_err, but do not restore global registers */
++static void raise_exception_err_norestore(int exception_index, int error_code)
++{
++    raise_interrupt(exception_index, 0, error_code, 0);
++}
++
++/* shortcuts to generate exceptions */
++
++void (raise_exception_err)(int exception_index, int error_code)
++{
++    env->exception_index = exception_index;
++    env->error_code = error_code;
++    env->exception_is_int = 0;
++    env->exception_next_pc = 0;
++    longjmp(env->jmp_env, 1);
++}
++
++void raise_exception(int exception_index)
++{
++    raise_interrupt(exception_index, 0, 0, 0);
++}
++
++void HELPER(raise_exception)(uint32_t exception_index)
++{
++    raise_exception(exception_index);
++}
++
++void HELPER(debug)(void)
++{
++    env->exception_index = EXCP_DEBUG;
++    cpu_loop_exit();
++}
++
++void HELPER(set_inhibit_irq)(void)
++{
++    env->hflags &= ~HF_INHIBIT_IRQ_MASK;
++}
++
++void HELPER(reset_inhibit_irq)(void)
++{
++    env->hflags &= ~HF_INHIBIT_IRQ_MASK;
++}
++
++void HELPER(movl_pc_im)(uint32_t new_pc)
++{
++    PC = (uint16_t)new_pc;
++}
++
++/* Z80 instruction-specific helpers */
++
++/* Halt */
++
++void HELPER(halt)(void)
++{
++    //printf("halting at PC 0x%x\n",env->pc);
++    env->halted = 1;
++    env->hflags &= ~HF_INHIBIT_IRQ_MASK; /* needed if sti is just before */
++    env->exception_index = EXCP_HLT;
++    cpu_loop_exit();
++}
++
++/* In / Out */
++
++void HELPER(in_T0_im)(uint32_t val)
++{
++    ////    T0 = cpu_inb(env, (A << 8) | val);
++    //T0 = cpu_inb(env, val);
++    T0 = cpu_inb(val);	/* TODO: 'val' should have type pio_addr_t */
++}
++
++void HELPER(in_T0_bc_cc)(void)
++{
++    int sf, zf, pf;
++
++    //T0 = cpu_inb(env, BC);
++    T0 = cpu_inb(BC);	/* TODO: 'BC' should have type pio_addr_t */
++
++    sf = (T0 & 0x80) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++    pf = parity_table[(uint8_t)T0];
++    F = (F & CC_C) | sf | zf | pf;
++}
++
++void HELPER(out_T0_im)(uint32_t val)
++{
++    //// cpu_outb(env, (A << 8) | val, T0);
++    //cpu_outb(env, val, T0);
++    cpu_outb(val, T0);		/* TODO: 'val' should have type pio_addr_t */
++}
++
++void HELPER(out_T0_bc)(void)
++{
++    //cpu_outb(env, BC, T0);
++    cpu_outb(BC, T0);		/* TODO: 'BC' should have type pio_addr_t */
++}
++
++/* Misc */
++
++void HELPER(bit_T0)(uint32_t val)
++{
++    int sf, zf, pf;
++
++    sf = (T0 & val & 0x80) ? CC_S : 0;
++    zf = (T0 & val) ? 0 : CC_Z;
++    pf = (T0 & val) ? 0 : CC_P;
++    F = (F & CC_C) | sf | zf | CC_H | pf;
++}
++
++void HELPER(jmp_T0)(void)
++{
++    PC = T0;
++}
++
++void HELPER(djnz)(uint32_t pc1, uint32_t pc2)
++{
++    BC = (uint16_t)(BC - 0x0100);
++    if (BC & 0xff00) {
++        PC = (uint16_t)pc1;
++    } else {
++        PC = (uint16_t)pc2;
++    }
++}
++
++/* Arithmetic/logic operations */
++
++#define signed_overflow_add(op1, op2, res, size) \
++    (!!((~(op1 ^ op2) & (op1 ^ res)) >> (size - 1)))
++
++#define signed_overflow_sub(op1, op2, res, size) \
++    (!!((((1 << size) - 1) & ((op1 ^ op2) & (op1 ^ res))) >> (size - 1)))
++
++void HELPER(add_cc)(void)
++{
++    int sf, zf, hf, pf, cf;
++    int tmp = A;
++    int carry;
++
++    A = (uint8_t)(A + T0);
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    carry = (tmp & T0) | ((tmp | T0) & ~A);
++    hf = (carry & 0x08) ? CC_H : 0;
++    pf = signed_overflow_add(tmp, T0, A, 8) ? CC_P : 0;
++    cf = (carry & 0x80) ? CC_C : 0;
++
++    F = sf | zf | hf | pf | cf;
++}
++
++void HELPER(adc_cc)(void)
++{
++    int sf, zf, hf, pf, cf;
++    int tmp = A;
++    int carry;
++
++    A = (uint8_t)(A + T0 + !!(F & CC_C));
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    carry = (tmp & T0) | ((tmp | T0) & ~A);
++    hf = (carry & 0x08) ? CC_H : 0;
++    pf = signed_overflow_add(tmp, T0, A, 8) ? CC_P : 0;
++    cf = (carry & 0x80) ? CC_C : 0;
++
++    F = sf | zf | hf | pf | cf;
++}
++
++void HELPER(sub_cc)(void)
++{
++    int sf, zf, hf, pf, cf;
++    int tmp = A;
++    int carry;
++
++    A = (uint8_t)(A - T0);
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    carry = (~tmp & T0) | (~(tmp ^ T0) & A);
++    hf = (carry & 0x08) ? CC_H : 0;
++    pf = signed_overflow_sub(tmp, T0, A, 8) ? CC_P : 0;
++    cf = (carry & 0x80) ? CC_C : 0;
++
++    F = sf | zf | hf | pf | CC_N | cf;
++}
++
++void HELPER(sbc_cc)(void)
++{
++    int sf, zf, hf, pf, cf;
++    int tmp = A;
++    int carry;
++
++    A = (uint8_t)(A - T0 - !!(F & CC_C));
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    carry = (~tmp & T0) | (~(tmp ^ T0) & A);
++    hf = (carry & 0x08) ? CC_H : 0;
++    pf = signed_overflow_sub(tmp, T0, A, 8) ? CC_P : 0;
++    cf = (carry & 0x80) ? CC_C : 0;
++
++    F = sf | zf | hf | pf | CC_N | cf;
++}
++
++void HELPER(and_cc)(void)
++{
++    int sf, zf, pf;
++    A = (uint8_t)(A & T0);
++
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    pf = parity_table[(uint8_t)A];
++    F = sf | zf | CC_H | pf;
++}
++
++void HELPER(xor_cc)(void)
++{
++    int sf, zf, pf;
++    A = (uint8_t)(A ^ T0);
++
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    pf = parity_table[(uint8_t)A];
++    F = sf | zf | pf;
++}
++
++void HELPER(or_cc)(void)
++{
++    int sf, zf, pf;
++    A = (uint8_t)(A | T0);
++
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    pf = parity_table[(uint8_t)A];
++    F = sf | zf | pf;
++}
++
++void HELPER(cp_cc)(void)
++{
++    int sf, zf, hf, pf, cf;
++    int res, carry;
++
++    res = (uint8_t)(A - T0);
++    sf = (res & 0x80) ? CC_S : 0;
++    zf = res ? 0 : CC_Z;
++    carry = (~A & T0) | (~(A ^ T0) & res);
++    hf = (carry & 0x08) ? CC_H : 0;
++    pf = signed_overflow_sub(A, T0, res, 8) ? CC_P : 0;
++    cf = (carry & 0x80) ? CC_C : 0;
++
++    F = sf | zf | hf | pf | CC_N | cf;
++//  CC_DST = (uint8_t)(A - T0);
++}
++
++/* Rotation/shift operations */
++
++void HELPER(rlc_T0_cc)(void)
++{
++    int sf, zf, pf, cf;
++    int tmp;
++
++    tmp = T0;
++    T0 = (uint8_t)((T0 << 1) | !!(T0 & 0x80));
++    sf = (T0 & 0x80) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++    pf = parity_table[T0];
++    cf = (tmp & 0x80) ? CC_C : 0;
++    F = sf | zf | pf | cf;
++}
++
++void HELPER(rrc_T0_cc)(void)
++{
++    int sf, zf, pf, cf;
++    int tmp;
++
++    tmp = T0;
++    T0 = (uint8_t)((T0 >> 1) | ((tmp & 0x01) ? 0x80 : 0));
++    sf = (T0 & 0x80) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++    pf = parity_table[T0];
++    cf = (tmp & 0x01) ? CC_C : 0;
++    F = sf | zf | pf | cf;
++}
++
++void HELPER(rl_T0_cc)(void)
++{
++    int sf, zf, pf, cf;
++    int tmp;
++
++    tmp = T0;
++    T0 = (uint8_t)((T0 << 1) | !!(F & CC_C));
++    sf = (T0 & 0x80) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++    pf = parity_table[T0];
++    cf = (tmp & 0x80) ? CC_C : 0;
++    F = sf | zf | pf | cf;
++}
++
++void HELPER(rr_T0_cc)(void)
++{
++    int sf, zf, pf, cf;
++    int tmp;
++
++    tmp = T0;
++    T0 = (uint8_t)((T0 >> 1) | ((F & CC_C) ? 0x80 : 0));
++    sf = (T0 & 0x80) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++    pf = parity_table[T0];
++    cf = (tmp & 0x01) ? CC_C : 0;
++    F = sf | zf | pf | cf;
++}
++
++void HELPER(sla_T0_cc)(void)
++{
++    int sf, zf, pf, cf;
++    int tmp;
++
++    tmp = T0;
++    T0 = (uint8_t)(T0 << 1);
++    sf = (T0 & 0x80) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++    pf = parity_table[T0];
++    cf = (tmp & 0x80) ? CC_C : 0;
++    F = sf | zf | pf | cf;
++}
++
++void HELPER(sra_T0_cc)(void)
++{
++    int sf, zf, pf, cf;
++    int tmp;
++
++    tmp = T0;
++    T0 = (uint8_t)((T0 >> 1) | (T0 & 0x80));
++    sf = (T0 & 0x80) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++    pf = parity_table[T0];
++    cf = (tmp & 0x01) ? CC_C : 0;
++    F = sf | zf | pf | cf;
++}
++
++/* Z80-specific: R800 has tst instruction */
++void HELPER(sll_T0_cc)(void)
++{
++    int sf, zf, pf, cf;
++    int tmp;
++
++    tmp = T0;
++    T0 = (uint8_t)((T0 << 1) | 1); /* Yes -- bit 0 is *set* */
++    sf = (T0 & 0x80) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++    pf = parity_table[T0];
++    cf = (tmp & 0x80) ? CC_C : 0;
++    F = sf | zf | pf | cf;
++}
++
++void HELPER(srl_T0_cc)(void)
++{
++    int sf, zf, pf, cf;
++    int tmp;
++
++    tmp = T0;
++    T0 = (uint8_t)(T0 >> 1);
++    sf = (T0 & 0x80) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++    pf = parity_table[T0];
++    cf = (tmp & 0x01) ? CC_C : 0;
++    F = sf | zf | pf | cf;
++}
++
++void HELPER(rld_cc)(void)
++{
++    int sf, zf, pf;
++    int tmp = A & 0x0f;
++    A = (A & 0xf0) | ((T0 >> 4) & 0x0f);
++    T0 = ((T0 << 4) & 0xf0) | tmp;
++
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    pf = parity_table[A];
++
++    F = (F & CC_C) | sf | zf | pf;
++}
++
++void HELPER(rrd_cc)(void)
++{
++    int sf, zf, pf;
++    int tmp = A & 0x0f;
++    A = (A & 0xf0) | (T0 & 0x0f);
++    T0 = (T0 >> 4) | (tmp << 4);
++
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    pf = parity_table[A];
++
++    F = (F & CC_C) | sf | zf | pf;
++}
++
++/* Block instructions */
++
++void HELPER(bli_ld_inc_cc)(void)
++{
++    int pf;
++
++    BC = (uint16_t)(BC - 1);
++    DE = (uint16_t)(DE + 1);
++    HL = (uint16_t)(HL + 1);
++
++    pf = BC ? CC_P : 0;
++    F = (F & (CC_S | CC_Z | CC_C)) | pf;
++}
++
++void HELPER(bli_ld_dec_cc)(void)
++{
++    int pf;
++
++    BC = (uint16_t)(BC - 1);
++    DE = (uint16_t)(DE - 1);
++    HL = (uint16_t)(HL - 1);
++
++    pf = BC ? CC_P : 0;
++    F = (F & (CC_S | CC_Z | CC_C)) | pf;
++}
++
++void HELPER(bli_ld_rep)(uint32_t next_pc)
++{
++    if (BC) {
++        PC = (uint16_t)(next_pc - 2);
++    } else {
++        PC = next_pc;
++    }
++}
++
++void HELPER(bli_cp_cc)(void)
++{
++    int sf, zf, hf, pf;
++    int res, carry;
++
++    res = (uint8_t)(A - T0);
++    sf = (res & 0x80) ? CC_S : 0;
++    zf = res ? 0 : CC_Z;
++    carry = (~A & T0) | (~(A ^ T0) & res);
++    hf = (carry & 0x08) ? CC_H : 0;
++    pf = BC ? CC_P : 0;
++
++    F = (F & CC_C) | sf | zf | hf | pf | CC_N;
++}
++
++void HELPER(bli_cp_inc_cc)(void)
++{
++    int pf;
++
++    BC = (uint16_t)(BC - 1);
++    HL = (uint16_t)(HL + 1);
++
++    pf = BC ? CC_P : 0;
++    F = (F & ~CC_P) | pf;
++}
++
++void HELPER(bli_cp_dec_cc)(void)
++{
++    int pf;
++
++    BC = (uint16_t)(BC - 1);
++    HL = (uint16_t)(HL - 1);
++
++    pf = BC ? CC_P : 0;
++    F = (F & ~CC_P) | pf;
++}
++
++void HELPER(bli_cp_rep)(uint32_t next_pc)
++{
++    if (BC && T0 != A) {
++        PC = (uint16_t)(next_pc - 2);
++    } else {
++        PC = next_pc;
++    }
++}
++
++void HELPER(bli_io_T0_inc)(uint32_t out)
++{
++    HL = (uint16_t)(HL + 1);
++    BC = (uint16_t)(BC - 0x0100);
++    /* TODO: update X & Y flags */
++    uint32_t ff = out ? (HL & 0xff) : (((F & CC_C) + 1) & 0xff);
++    F = ((BC & 0x8000) ? CC_S : 0) |
++        ((BC & 0xff00) ? 0 : CC_Z) |
++        ((T0 + ff) > 0xff ? (CC_C | CC_H) : 0) |
++        parity_table[(((T0 + ff) & 0x07) ^ (BC >> 8)) & 0xff] |
++        ((T0 & 0x80) ? CC_N : 0);
++}
++
++void HELPER(bli_io_T0_dec)(uint32_t out)
++{
++    HL = (uint16_t)(HL - 1);
++    BC = (uint16_t)(BC - 0x0100);
++    /* TODO: update X & Y flags */
++    uint32_t ff = out ? (HL & 0xff) : (((F & CC_C) - 1) & 0xff);
++    F = ((BC & 0x8000) ? CC_S : 0) |
++        ((BC & 0xff00) ? 0 : CC_Z) |
++        ((T0 + ff) > 0xff ? (CC_C | CC_H) : 0) |
++        parity_table[(((T0 + ff) & 0x07) ^ (BC >> 8)) & 0xff] |
++        ((T0 & 0x80) ? CC_N : 0);
++}
++
++void HELPER(bli_io_rep)(uint32_t next_pc)
++{
++    if (F & CC_Z) {
++        PC = (uint16_t)(next_pc - 2);
++    } else {
++        PC = next_pc;
++    }
++}
++
++/* misc */
++
++void HELPER(rlca_cc)(void)
++{
++    int cf;
++    int tmp;
++
++    tmp = A;
++    A = (uint8_t)((A << 1) | !!(tmp & 0x80));
++    cf = (tmp & 0x80) ? CC_C : 0;
++    F = (F & (CC_S | CC_Z | CC_P)) | cf;
++}
++
++void HELPER(rrca_cc)(void)
++{
++    int cf;
++    int tmp;
++
++    tmp = A;
++    A = (A >> 1) | ((tmp & 0x01) ? 0x80 : 0);
++    cf = (tmp & 0x01) ? CC_C : 0;
++    F = (F & (CC_S | CC_Z | CC_P)) | cf;
++}
++
++void HELPER(rla_cc)(void)
++{
++    int cf;
++    int tmp;
++
++    tmp = A;
++    A = (uint8_t)((A << 1) | !!(F & CC_C));
++    cf = (tmp & 0x80) ? CC_C : 0;
++    F = (F & (CC_S | CC_Z | CC_P)) | cf;
++}
++
++void HELPER(rra_cc)(void)
++{
++    int cf;
++    int tmp;
++
++    tmp = A;
++    A = (A >> 1) | ((F & CC_C) ? 0x80 : 0);
++    cf = (tmp & 0x01) ? CC_C : 0;
++    F = (F & (CC_S | CC_Z | CC_P)) | cf;
++}
++
++/* TODO */
++void HELPER(daa_cc)(void)
++{
++    int sf, zf, hf, pf, cf;
++    int cor = 0;
++    int tmp = A;
++
++    if (A > 0x99 || (F & CC_C)) {
++        cor |= 0x60;
++        cf = CC_C;
++    } else {
++        cf = 0;
++    }
++
++    if ((A & 0x0f) > 0x09 || (F & CC_H)) {
++        cor |= 0x06;
++    }
++
++    if (!(F & CC_N)) {
++        A = (uint8_t)(A + cor);
++    } else {
++        A = (uint8_t)(A - cor);
++    }
++
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    hf = ((tmp ^ A) & 0x10) ? CC_H : 0;
++    pf = parity_table[(uint8_t)A];
++
++    F = (F & CC_N) | sf | zf | hf | pf | cf;
++}
++
++void HELPER(cpl_cc)(void)
++{
++    A = (uint8_t)~A;
++    F |= CC_H | CC_N;
++}
++
++void HELPER(scf_cc)(void)
++{
++    F = (F & (CC_S | CC_Z | CC_P)) | CC_C;
++}
++
++void HELPER(ccf_cc)(void)
++{
++    int hf, cf;
++
++    hf = (F & CC_C) ? CC_H : 0;
++    cf = (F & CC_C) ^ CC_C;
++    F = (F & (CC_S | CC_Z | CC_P)) | hf | cf;
++}
++
++/* misc */
++
++void HELPER(neg_cc)(void)
++{
++    int sf, zf, hf, pf, cf;
++    int tmp = A;
++    int carry;
++
++    A = (uint8_t)-A;
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    carry = (tmp & T0) | ((tmp | T0) & ~A);
++    hf = (carry & 0x08) ? CC_H : 0;
++    pf = signed_overflow_sub(tmp, T0, A, 8) ? CC_P : 0;
++    cf = (carry & 0x80) ? CC_C : 0;
++
++    F = sf | zf | hf | pf | CC_N | cf;
++}
++
++/* word operations -- HL only? */
++
++void HELPER(sbcw_T0_T1_cc)(void)
++{
++    int sf, zf, hf, pf, cf;
++    int tmp = T0;
++    int carry;
++
++    T0 = (uint16_t)(T0 - T1 - !!(F & CC_C));
++    sf = (T0 & 0x8000) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++    carry = (~tmp & T1) | (~(tmp ^ T1) & T0);
++    hf = (carry & 0x0800) ? CC_H : 0;
++    pf = signed_overflow_sub(tmp, T1, T0, 16) ? CC_P : 0;
++    cf = (carry & 0x8000) ? CC_C : 0;
++
++    F = sf | zf | hf | pf | CC_N | cf;
++}
++
++void HELPER(addw_T0_T1_cc)(void)
++{
++    int hf, cf;
++    int tmp = T0;
++    int carry;
++
++    T0 = (uint16_t)(T0 + T1);
++    carry = (tmp & T1) | ((tmp | T1) & ~T0);
++    hf = (carry & 0x0800) ? CC_H : 0;
++    cf = (carry & 0x8000) ? CC_C : 0;
++
++    F = (F & (CC_S | CC_Z | CC_P)) | hf | cf;
++}
++
++void HELPER(adcw_T0_T1_cc)(void)
++{
++    int sf, zf, hf, pf, cf;
++    int tmp = T0;
++    int carry;
++
++    T0 = (uint16_t)(T0 + T1 + !!(F & CC_C));
++    sf = (T0 & 0x8000) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++    carry = (tmp & T1) | ((tmp | T1) & ~T0);
++    hf = (carry & 0x0800) ? CC_H : 0;
++    pf = signed_overflow_add(tmp, T1, T0, 8) ? CC_P : 0;
++    cf = (carry & 0x8000) ? CC_C : 0;
++
++    F = sf | zf | hf | pf | cf;
++}
++
++/* misc */
++
++void HELPER(incb_T0_cc)(void)
++{
++    int sf, zf, hf, pf;
++    int tmp;
++    int carry;
++
++    tmp = T0;
++    T0 = (uint8_t)(T0 + 1);
++    sf = (T0 & 0x80) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++
++    carry = (tmp & 1) | ((tmp | 1) & ~T0);
++    hf = (carry & 0x08) ? CC_H : 0;
++    pf = signed_overflow_add(tmp, 1, T0, 8) ? CC_P : 0;
++
++    F = (F & CC_C) | sf | zf | hf | pf;
++}
++
++void HELPER(decb_T0_cc)(void)
++{
++    int sf, zf, hf, pf;
++    int tmp;
++    int carry;
++
++    tmp = T0;
++    T0 = (uint8_t)(T0 - 1);
++    sf = (T0 & 0x80) ? CC_S : 0;
++    zf = T0 ? 0 : CC_Z;
++
++    carry = (~tmp & 1) | (~(tmp ^ 1) & T0);
++    hf = (carry & 0x08) ? CC_H : 0;
++    pf = signed_overflow_sub(tmp, 1, T0, 8) ? CC_P : 0;
++
++    F = (F & CC_C) | sf | zf | hf | CC_N | pf;
++    /* TODO: check CC_N is set */
++}
++
++/* value on data bus is 0xff for speccy */
++/* IM0 = execute data on bus (rst $38 on speccy) */
++/* IM1 = execute rst $38 (ROM uses this)*/
++/* IM2 = indirect jump -- address is held at (I << 8) | DATA */
++
++/* when an interrupt occurs, iff1 and iff2 are reset, disabling interrupts */
++/* when an NMI occurs, iff1 is reset. iff2 is left unchanged */
++
++void HELPER(imode)(uint32_t imode)
++{
++    env->imode = imode;
++}
++
++/* enable interrupts */
++void HELPER(ei)(void)
++{
++    env->iff1 = 1;
++    env->iff2 = 1;
++}
++
++/* disable interrupts */
++void HELPER(di)(void)
++{
++    env->iff1 = 0;
++    env->iff2 = 0;
++}
++
++/* reenable interrupts if enabled */
++void HELPER(ri)(void)
++{
++    env->iff1 = env->iff2;
++}
++
++void HELPER(ld_R_A)(void)
++{
++    R = A;
++}
++
++void HELPER(ld_I_A)(void)
++{
++    I = A;
++}
++
++void HELPER(ld_A_R)(void)
++{
++    int sf, zf, pf;
++
++    A = R;
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    pf = env->iff2 ? CC_P : 0;
++
++    F = (F & CC_C) | sf | zf | pf;
++}
++
++void HELPER(ld_A_I)(void)
++{
++    int sf, zf, pf;
++
++    A = I;
++    sf = (A & 0x80) ? CC_S : 0;
++    zf = A ? 0 : CC_Z;
++    pf = env->iff2 ? CC_P : 0;
++
++    F = (F & CC_C) | sf | zf | pf;
++}
++
++void HELPER(mulub_cc)(void)
++{
++    /* TODO: flags */
++
++    HL = A * T0;
++}
++
++void HELPER(muluw_cc)(void)
++{
++    /* TODO: flags */
++    uint32_t tmp;
++
++    tmp = HL * T0;
++    DE = tmp >> 16;
++    HL = tmp & 0xff;
++}
++
++#if !defined(CONFIG_USER_ONLY)
++
++#define MMUSUFFIX _mmu
++
++#define SHIFT 0
++#include "softmmu_template.h"
++
++#define SHIFT 1
++#include "softmmu_template.h"
++
++#define SHIFT 2
++#include "softmmu_template.h"
++
++#define SHIFT 3
++#include "softmmu_template.h"
++
++#endif
++
++/* try to fill the TLB and return an exception if error. If retaddr is
++   NULL, it means that the function was called in C code (i.e. not
++   from generated code or from helper.c) */
++/* XXX: fix it to restore all registers */
++void tlb_fill(target_ulong addr, int is_write, int is_user, void *retaddr)
++{
++    TranslationBlock *tb;
++    int ret;
++    unsigned long pc;
++    CPUZ80State *saved_env;
++
++    /* XXX: hack to restore env in all cases, even if not called from
++       generated code */
++    saved_env = env;
++    env = cpu_single_env;
++
++    ret = cpu_z80_handle_mmu_fault(env, addr, is_write, is_user, 1);
++    if (ret) {
++        if (retaddr) {
++            /* now we have a real cpu fault */
++            pc = (unsigned long)retaddr;
++            tb = tb_find_pc(pc);
++            if (tb) {
++                /* the PC is inside the translated code. It means that we have
++                   a virtual CPU fault */
++                cpu_restore_state(tb, env, pc, NULL);
++            }
++        }
++        if (retaddr) {
++            raise_exception_err(env->exception_index, env->error_code);
++        } else {
++            raise_exception_err_norestore(env->exception_index, env->error_code);
++        }
++    }
++    env = saved_env;
++}
+diff -Nuraw qemu-0.12.4-unpatched/target-z80/translate.c qemu-0.12.4+backport/target-z80/translate.c
+--- qemu-0.12.4-unpatched/target-z80/translate.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/target-z80/translate.c	2026-12-19 15:13:36.366564925 +0000
+@@ -0,0 +1,1836 @@
++/*
++ * Z80 translation
++ *
++ *  Copyright (c) 2007-2009 Stuart Brady <stuart.brady@gmail.com>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston MA  02110-1301 USA
++ */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <string.h>
++#include <inttypes.h>
++#include <signal.h>
++
++#include "cpu.h"
++#include "exec-all.h"
++#include "disas.h"
++#include "tcg-op.h"
++
++#include "helper.h"
++#define GEN_HELPER 1
++#include "helper.h"
++
++#include "qemu-queue.h"
++
++#define PREFIX_CB  0x01
++#define PREFIX_DD  0x02
++#define PREFIX_ED  0x04
++#define PREFIX_FD  0x08
++
++#define MODE_NORMAL 0
++#define MODE_DD     1
++#define MODE_FD     2
++
++#define zprintf(...)
++//#define zprintf printf
++
++/* global register indexes */
++static TCGv cpu_env, cpu_T[3], cpu_A0;
++
++#include "gen-icount.h"
++
++#define MEM_INDEX 0
++
++typedef struct DisasContext {
++    /* current insn context */
++    int override; /* -1 if no override */
++    int prefix;
++    uint16_t pc; /* pc = pc + cs_base */
++    int is_jmp; /* 1 = means jump (stop translation), 2 means CPU
++                   static state change (stop translation) */
++    int model;
++    /* current block context */
++    target_ulong cs_base; /* base of CS segment */
++    int singlestep_enabled; /* "hardware" single step enabled */
++    int jmp_opt; /* use direct block chaining for direct jumps */
++    int flags; /* all execution flags */
++    struct TranslationBlock *tb;
++} DisasContext;
++
++static void gen_eob(DisasContext *s);
++static void gen_jmp(DisasContext *s, target_ulong pc);
++static void gen_jmp_tb(DisasContext *s, target_ulong pc, int tb_num);
++
++enum {
++    /* 8-bit registers */
++    OR_B,
++    OR_C,
++    OR_D,
++    OR_E,
++    OR_H,
++    OR_L,
++    OR_HLmem,
++    OR_A,
++
++    OR_IXh,
++    OR_IXl,
++
++    OR_IYh,
++    OR_IYl,
++
++    OR_IXmem,
++    OR_IYmem,
++};
++
++static const char *const regnames[] = {
++    [OR_B]     = "b",
++    [OR_C]     = "c",
++    [OR_D]     = "d",
++    [OR_E]     = "e",
++    [OR_H]     = "h",
++    [OR_L]     = "l",
++    [OR_HLmem] = "(hl)",
++    [OR_A]     = "a",
++
++    [OR_IXh]   = "ixh",
++    [OR_IXl]   = "ixl",
++
++    [OR_IYh]   = "iyh",
++    [OR_IYl]   = "iyl",
++
++    [OR_IXmem] = "(ix+d)",
++    [OR_IYmem] = "(iy+d)",
++};
++
++static const char *const idxnames[] = {
++    [OR_IXmem] = "ix",
++    [OR_IYmem] = "iy",
++};
++
++/* signed hex byte value for printf */
++#define shexb(val) (val < 0 ? '-' : '+'), (abs(val))
++
++/* Register accessor functions */
++
++#if defined(WORDS_BIGENDIAN)
++#define UNIT_OFFSET(type, units, num) (sizeof(type) - ((num + 1) * units))
++#else
++#define UNIT_OFFSET(type, units, num) (num * units)
++#endif
++
++#define BYTE_OFFSET(type, num) UNIT_OFFSET(type, 1, num)
++#define WORD_OFFSET(type, num) UNIT_OFFSET(type, 2, num)
++
++#define REGPAIR AF
++#define REGHIGH A
++#define REGLOW  F
++#include "genreg_template_af.h"
++#undef REGPAIR
++#undef REGHIGH
++#undef REGLOW
++
++#define REGPAIR BC
++#define REGHIGH B
++#define REGLOW  C
++#include "genreg_template.h"
++#undef REGPAIR
++#undef REGHIGH
++#undef REGLOW
++
++#define REGPAIR DE
++#define REGHIGH D
++#define REGLOW  E
++#include "genreg_template.h"
++#undef REGPAIR
++#undef REGHIGH
++#undef REGLOW
++
++#define REGPAIR HL
++#define REGHIGH H
++#define REGLOW  L
++#include "genreg_template.h"
++#undef REGPAIR
++#undef REGHIGH
++#undef REGLOW
++
++#define REGPAIR IX
++#define REGHIGH IXh
++#define REGLOW  IXl
++#include "genreg_template.h"
++#undef REGPAIR
++#undef REGHIGH
++#undef REGLOW
++
++#define REGPAIR IY
++#define REGHIGH IYh
++#define REGLOW  IYl
++#include "genreg_template.h"
++#undef REGPAIR
++#undef REGHIGH
++#undef REGLOW
++
++#define REGPAIR AFX
++#define REGHIGH AX
++#define REGLOW  FX
++#include "genreg_template_af.h"
++#undef REGPAIR
++#undef REGHIGH
++#undef REGLOW
++
++#define REGPAIR BCX
++#define REGHIGH BX
++#define REGLOW  CX
++#include "genreg_template.h"
++#undef REGPAIR
++#undef REGHIGH
++#undef REGLOW
++
++#define REGPAIR DEX
++#define REGHIGH DX
++#define REGLOW  EX
++#include "genreg_template.h"
++#undef REGPAIR
++#undef REGHIGH
++#undef REGLOW
++
++#define REGPAIR HLX
++#define REGHIGH HX
++#define REGLOW  LX
++#include "genreg_template.h"
++#undef REGPAIR
++#undef REGHIGH
++#undef REGLOW
++
++#define REGPAIR SP
++#include "genreg_template.h"
++#undef REGPAIR
++
++typedef void (gen_mov_func)(TCGv v);
++typedef void (gen_mov_func_idx)(TCGv v, uint16_t ofs);
++
++static inline void gen_movb_v_HLmem(TCGv v)
++{
++    TCGv addr = tcg_temp_new();
++    gen_movw_v_HL(addr);
++    tcg_gen_qemu_ld8u(v, addr, MEM_INDEX);
++    tcg_temp_free(addr);
++}
++
++static inline void gen_movb_HLmem_v(TCGv v)
++{
++    TCGv addr = tcg_temp_new();
++    gen_movw_v_HL(addr);
++    tcg_gen_qemu_st8(v, addr, MEM_INDEX);
++    tcg_temp_free(addr);
++}
++
++static inline void gen_movb_v_IXmem(TCGv v, uint16_t ofs)
++{
++    TCGv addr = tcg_temp_new();
++    gen_movw_v_IX(addr);
++    tcg_gen_addi_tl(addr, addr, ofs);
++    tcg_gen_ext16u_tl(addr, addr);
++    tcg_gen_qemu_ld8u(v, addr, MEM_INDEX);
++    tcg_temp_free(addr);
++}
++
++static inline void gen_movb_v_IYmem(TCGv v, uint16_t ofs)
++{
++    TCGv addr = tcg_temp_new();
++    gen_movw_v_IY(addr);
++    tcg_gen_addi_tl(addr, addr, ofs);
++    tcg_gen_ext16u_tl(addr, addr);
++    tcg_gen_qemu_ld8u(v, addr, MEM_INDEX);
++    tcg_temp_free(addr);
++}
++
++static inline void gen_movb_IXmem_v(TCGv v, uint16_t ofs)
++{
++    TCGv addr = tcg_temp_new();
++    gen_movw_v_IX(addr);
++    tcg_gen_addi_tl(addr, addr, ofs);
++    tcg_gen_ext16u_tl(addr, addr);
++    tcg_gen_qemu_st8(v, addr, MEM_INDEX);
++    tcg_temp_free(addr);
++}
++
++static inline void gen_movb_IYmem_v(TCGv v, uint16_t ofs)
++{
++    TCGv addr = tcg_temp_new();
++    gen_movw_v_IY(addr);
++    tcg_gen_addi_tl(addr, addr, ofs);
++    tcg_gen_ext16u_tl(addr, addr);
++    tcg_gen_qemu_st8(v, addr, MEM_INDEX);
++    tcg_temp_free(addr);
++}
++
++static inline void gen_pushw(TCGv v)
++{
++    TCGv addr = tcg_temp_new();
++    gen_movw_v_SP(addr);
++    tcg_gen_subi_i32(addr, addr, 2);
++    tcg_gen_ext16u_i32(addr, addr);
++    gen_movw_SP_v(addr);
++    tcg_gen_qemu_st16(v, addr, MEM_INDEX);
++    tcg_temp_free(addr);
++}
++
++static inline void gen_popw(TCGv v)
++{
++    TCGv addr = tcg_temp_new();
++    gen_movw_v_SP(addr);
++    tcg_gen_qemu_ld16u(v, addr, MEM_INDEX);
++    tcg_gen_addi_i32(addr, addr, 2);
++    tcg_gen_ext16u_i32(addr, addr);
++    gen_movw_SP_v(addr);
++    tcg_temp_free(addr);
++}
++
++static gen_mov_func *const gen_movb_v_reg_tbl[] = {
++    [OR_B]     = gen_movb_v_B,
++    [OR_C]     = gen_movb_v_C,
++    [OR_D]     = gen_movb_v_D,
++    [OR_E]     = gen_movb_v_E,
++    [OR_H]     = gen_movb_v_H,
++    [OR_L]     = gen_movb_v_L,
++    [OR_HLmem] = gen_movb_v_HLmem,
++    [OR_A]     = gen_movb_v_A,
++
++    [OR_IXh]   = gen_movb_v_IXh,
++    [OR_IXl]   = gen_movb_v_IXl,
++
++    [OR_IYh]   = gen_movb_v_IYh,
++    [OR_IYl]   = gen_movb_v_IYl,
++};
++
++static inline void gen_movb_v_reg(TCGv v, int reg)
++{
++    gen_movb_v_reg_tbl[reg](v);
++}
++
++static gen_mov_func_idx *const gen_movb_v_idx_tbl[] = {
++    [OR_IXmem] = gen_movb_v_IXmem,
++    [OR_IYmem] = gen_movb_v_IYmem,
++};
++
++static inline void gen_movb_v_idx(TCGv v, int idx, int ofs)
++{
++    gen_movb_v_idx_tbl[idx](v, ofs);
++}
++
++static gen_mov_func *const gen_movb_reg_v_tbl[] = {
++    [OR_B]     = gen_movb_B_v,
++    [OR_C]     = gen_movb_C_v,
++    [OR_D]     = gen_movb_D_v,
++    [OR_E]     = gen_movb_E_v,
++    [OR_H]     = gen_movb_H_v,
++    [OR_L]     = gen_movb_L_v,
++    [OR_HLmem] = gen_movb_HLmem_v,
++    [OR_A]     = gen_movb_A_v,
++
++    [OR_IXh]   = gen_movb_IXh_v,
++    [OR_IXl]   = gen_movb_IXl_v,
++
++    [OR_IYh]   = gen_movb_IYh_v,
++    [OR_IYl]   = gen_movb_IYl_v,
++};
++
++static inline void gen_movb_reg_v(int reg, TCGv v)
++{
++    gen_movb_reg_v_tbl[reg](v);
++}
++
++static gen_mov_func_idx *const gen_movb_idx_v_tbl[] = {
++    [OR_IXmem] = gen_movb_IXmem_v,
++    [OR_IYmem] = gen_movb_IYmem_v,
++};
++
++static inline void gen_movb_idx_v(int idx, TCGv v, int ofs)
++{
++    gen_movb_idx_v_tbl[idx](v, ofs);
++}
++
++static inline int regmap(int reg, int m)
++{
++    switch (m) {
++    case MODE_DD:
++        switch (reg) {
++        case OR_H:
++            return OR_IXh;
++        case OR_L:
++            return OR_IXl;
++        case OR_HLmem:
++            return OR_IXmem;
++        default:
++            return reg;
++        }
++    case MODE_FD:
++        switch (reg) {
++        case OR_H:
++            return OR_IYh;
++        case OR_L:
++            return OR_IYl;
++        case OR_HLmem:
++            return OR_IYmem;
++        default:
++            return reg;
++        }
++    case MODE_NORMAL:
++    default:
++        return reg;
++    }
++}
++
++static inline int is_indexed(int reg)
++{
++    if (reg == OR_IXmem || reg == OR_IYmem) {
++        return 1;
++    } else {
++        return 0;
++    }
++}
++
++static const int reg[8] = {
++    OR_B,
++    OR_C,
++    OR_D,
++    OR_E,
++    OR_H,
++    OR_L,
++    OR_HLmem,
++    OR_A,
++};
++
++enum {
++    /* 16-bit registers and register pairs */
++    OR2_AF,
++    OR2_BC,
++    OR2_DE,
++    OR2_HL,
++
++    OR2_IX,
++    OR2_IY,
++    OR2_SP,
++
++    OR2_AFX,
++    OR2_BCX,
++    OR2_DEX,
++    OR2_HLX,
++};
++
++static const char *const regpairnames[] = {
++    [OR2_AF]  = "af",
++    [OR2_BC]  = "bc",
++    [OR2_DE]  = "de",
++    [OR2_HL]  = "hl",
++
++    [OR2_IX]  = "ix",
++    [OR2_IY]  = "iy",
++    [OR2_SP]  = "sp",
++
++    [OR2_AFX] = "afx",
++    [OR2_BCX] = "bcx",
++    [OR2_DEX] = "dex",
++    [OR2_HLX] = "hlx",
++};
++
++static gen_mov_func *const gen_movw_v_reg_tbl[] = {
++    [OR2_AF]  = gen_movw_v_AF,
++    [OR2_BC]  = gen_movw_v_BC,
++    [OR2_DE]  = gen_movw_v_DE,
++    [OR2_HL]  = gen_movw_v_HL,
++
++    [OR2_IX]  = gen_movw_v_IX,
++    [OR2_IY]  = gen_movw_v_IY,
++    [OR2_SP]  = gen_movw_v_SP,
++
++    [OR2_AFX] = gen_movw_v_AFX,
++    [OR2_BCX] = gen_movw_v_BCX,
++    [OR2_DEX] = gen_movw_v_DEX,
++    [OR2_HLX] = gen_movw_v_HLX,
++};
++
++static inline void gen_movw_v_reg(TCGv v, int regpair)
++{
++    gen_movw_v_reg_tbl[regpair](v);
++}
++
++static gen_mov_func *const gen_movw_reg_v_tbl[] = {
++    [OR2_AF]  = gen_movw_AF_v,
++    [OR2_BC]  = gen_movw_BC_v,
++    [OR2_DE]  = gen_movw_DE_v,
++    [OR2_HL]  = gen_movw_HL_v,
++
++    [OR2_IX]  = gen_movw_IX_v,
++    [OR2_IY]  = gen_movw_IY_v,
++    [OR2_SP]  = gen_movw_SP_v,
++
++    [OR2_AFX] = gen_movw_AFX_v,
++    [OR2_BCX] = gen_movw_BCX_v,
++    [OR2_DEX] = gen_movw_DEX_v,
++    [OR2_HLX] = gen_movw_HLX_v,
++};
++
++static inline void gen_movw_reg_v(int regpair, TCGv v)
++{
++    gen_movw_reg_v_tbl[regpair](v);
++}
++
++static inline int regpairmap(int regpair, int m)
++{
++    switch (regpair) {
++    case OR2_HL:
++        switch (m) {
++        case MODE_DD:
++            return OR2_IX;
++        case MODE_FD:
++            return OR2_IY;
++        case MODE_NORMAL:
++        default:
++            return OR2_HL;
++        }
++    default:
++        return regpair;
++    }
++}
++
++static const int regpair[4] = {
++    OR2_BC,
++    OR2_DE,
++    OR2_HL,
++    OR2_SP,
++};
++
++static const int regpair2[4] = {
++    OR2_BC,
++    OR2_DE,
++    OR2_HL,
++    OR2_AF,
++};
++
++static inline void gen_jmp_im(target_ulong pc)
++{
++    gen_helper_movl_pc_im(tcg_const_tl(pc));
++}
++
++static void gen_debug(DisasContext *s, target_ulong cur_pc)
++{
++    gen_jmp_im(cur_pc);
++    gen_helper_debug();
++    s->is_jmp = 3;
++}
++
++static void gen_eob(DisasContext *s)
++{
++    if (s->tb->flags & HF_INHIBIT_IRQ_MASK) {
++        gen_helper_reset_inhibit_irq();
++    }
++    if (s->singlestep_enabled) {
++        gen_helper_debug();
++    } else {
++        tcg_gen_exit_tb(0);
++    }
++    s->is_jmp = 3;
++}
++
++static void gen_exception(DisasContext *s, int trapno, target_ulong cur_pc)
++{
++    gen_jmp_im(cur_pc);
++    gen_helper_raise_exception(trapno);
++    s->is_jmp = 3;
++}
++
++/* Conditions */
++
++static const char *const cc[8] = {
++    "nz",
++    "z",
++    "nc",
++    "c",
++    "po",
++    "pe",
++    "p",
++    "m",
++};
++
++enum {
++    COND_NZ = 0,
++    COND_Z,
++    COND_NC,
++    COND_C,
++    COND_PO,
++    COND_PE,
++    COND_P,
++    COND_M,
++};
++
++static const int cc_flags[4] = {
++    CC_Z,
++    CC_C,
++    CC_P,
++    CC_S,
++};
++
++/* Arithmetic/logic operations */
++
++static const char *const alu[8] = {
++    "add a,",
++    "adc a,",
++    "sub ",
++    "sbc a,",
++    "and ",
++    "xor ",
++    "or ",
++    "cp ",
++};
++
++typedef void (alu_helper_func)(void);
++
++static alu_helper_func *const gen_alu[8] = {
++    gen_helper_add_cc,
++    gen_helper_adc_cc,
++    gen_helper_sub_cc,
++    gen_helper_sbc_cc,
++    gen_helper_and_cc,
++    gen_helper_xor_cc,
++    gen_helper_or_cc,
++    gen_helper_cp_cc,
++};
++
++/* Rotation/shift operations */
++
++static const char *const rot[8] = {
++    "rlc",
++    "rrc",
++    "rl",
++    "rr",
++    "sla",
++    "sra",
++    "sll",
++    "srl",
++};
++
++typedef void (rot_helper_func)(void);
++
++static rot_helper_func *const gen_rot_T0[8] = {
++    gen_helper_rlc_T0_cc,
++    gen_helper_rrc_T0_cc,
++    gen_helper_rl_T0_cc,
++    gen_helper_rr_T0_cc,
++    gen_helper_sla_T0_cc,
++    gen_helper_sra_T0_cc,
++    gen_helper_sll_T0_cc,
++    gen_helper_srl_T0_cc,
++};
++
++/* Block instructions */
++
++static const char *const bli[4][4] = {
++    { "ldi",  "cpi",  "ini",  "outi", },
++    { "ldd",  "cpd",  "ind",  "outd", },
++    { "ldir", "cpir", "inir", "otir", },
++    { "lddr", "cpdr", "indr", "otdr", },
++};
++
++static const int imode[8] = {
++    0, 0, 1, 2, 0, 0, 1, 2,
++};
++
++static inline void gen_goto_tb(DisasContext *s, int tb_num, target_ulong pc)
++{
++    gen_jmp_im(pc);
++    gen_eob(s);
++}
++
++static inline void gen_cond_jump(int cc, int l1)
++{
++    gen_movb_v_F(cpu_T[0]);
++
++    tcg_gen_andi_tl(cpu_T[0], cpu_T[0], cc_flags[cc >> 1]);
++
++    tcg_gen_brcondi_tl((cc & 1) ? TCG_COND_NE : TCG_COND_EQ, cpu_T[0], 0, l1);
++}
++
++static inline void gen_jcc(DisasContext *s, int cc,
++                           target_ulong val, target_ulong next_pc)
++{
++    TranslationBlock *tb;
++    int l1;
++
++    tb = s->tb;
++
++    l1 = gen_new_label();
++
++    gen_cond_jump(cc, l1);
++
++    gen_goto_tb(s, 0, next_pc);
++
++    gen_set_label(l1);
++    gen_goto_tb(s, 1, val);
++
++    s->is_jmp = 3;
++}
++
++static inline void gen_callcc(DisasContext *s, int cc,
++                              target_ulong val, target_ulong next_pc)
++{
++    TranslationBlock *tb;
++    int l1;
++
++    tb = s->tb;
++
++    l1 = gen_new_label();
++
++    gen_cond_jump(cc, l1);
++
++    gen_goto_tb(s, 0, next_pc);
++
++    gen_set_label(l1);
++    tcg_gen_movi_tl(cpu_T[0], next_pc);
++    gen_pushw(cpu_T[0]);
++    gen_goto_tb(s, 1, val);
++
++    s->is_jmp = 3;
++}
++
++static inline void gen_retcc(DisasContext *s, int cc,
++                             target_ulong next_pc)
++{
++    TranslationBlock *tb;
++    int l1;
++
++    tb = s->tb;
++
++    l1 = gen_new_label();
++
++    gen_cond_jump(cc, l1);
++
++    gen_goto_tb(s, 0, next_pc);
++
++    gen_set_label(l1);
++    gen_popw(cpu_T[0]);
++    gen_helper_jmp_T0();
++    gen_eob(s);
++
++    s->is_jmp = 3;
++}
++
++static inline void gen_ex(int regpair1, int regpair2)
++{
++    TCGv tmp1 = tcg_temp_new();
++    TCGv tmp2 = tcg_temp_new();
++    gen_movw_v_reg(tmp1, regpair1);
++    gen_movw_v_reg(tmp2, regpair2);
++    gen_movw_reg_v(regpair2, tmp1);
++    gen_movw_reg_v(regpair1, tmp2);
++    tcg_temp_free(tmp1);
++    tcg_temp_free(tmp2);
++}
++
++/* TODO: condition code optimisation */
++
++/* micro-ops that modify condition codes should end in _cc */
++
++/* convert one instruction. s->is_jmp is set if the translation must
++   be stopped. Return the next pc value */
++static target_ulong disas_insn(DisasContext *s, target_ulong pc_start)
++{
++    int b, prefixes;
++    int rex_w, rex_r;
++    int m;
++
++    s->pc = pc_start;
++    prefixes = 0;
++    s->override = -1;
++    rex_w = -1;
++    rex_r = 0;
++
++    //printf("PC = %04x: ", s->pc);
++next_byte:
++    s->prefix = prefixes;
++
++/* START */
++
++    if (prefixes & PREFIX_DD) {
++        m = MODE_DD;
++    } else if (prefixes & PREFIX_FD) {
++        m = MODE_FD;
++    } else {
++        m = MODE_NORMAL;
++    }
++
++    /* unprefixed opcodes */
++
++    if ((prefixes & (PREFIX_CB | PREFIX_ED)) == 0) {
++        b = ldub_code(s->pc);
++        s->pc++;
++
++        int x, y, z, p, q;
++        int n, d;
++        int r1, r2;
++
++        x = (b >> 6) & 0x03;
++        y = (b >> 3) & 0x07;
++        z = b & 0x07;
++        p = y >> 1;
++        q = y & 0x01;
++
++        switch (x) {
++        case 0:
++            switch (z) {
++
++            case 0:
++                switch (y) {
++                case 0:
++                    zprintf("nop\n");
++                    break;
++                case 1:
++                    gen_ex(OR2_AF, OR2_AFX);
++                    zprintf("ex af,af'\n");
++                    break;
++                case 2:
++                    n = ldsb_code(s->pc);
++                    s->pc++;
++                    gen_helper_djnz(tcg_const_tl(s->pc + n), tcg_const_tl(s->pc));
++                    gen_eob(s);
++                    s->is_jmp = 3;
++                    zprintf("djnz $%02x\n", n);
++                    break;
++                case 3:
++                    n = ldsb_code(s->pc);
++                    s->pc++;
++                    gen_jmp_im(s->pc + n);
++                    gen_eob(s);
++                    s->is_jmp = 3;
++                    zprintf("jr $%02x\n", n);
++                    break;
++                case 4:
++                case 5:
++                case 6:
++                case 7:
++                    n = ldsb_code(s->pc);
++                    s->pc++;
++                    zprintf("jr %s,$%04x\n", cc[y-4], (s->pc + n) & 0xffff);
++                    gen_jcc(s, y-4, s->pc + n, s->pc);
++                    break;
++                }
++                break;
++
++            case 1:
++                switch (q) {
++                case 0:
++                    n = lduw_code(s->pc);
++                    s->pc += 2;
++                    tcg_gen_movi_tl(cpu_T[0], n);
++                    r1 = regpairmap(regpair[p], m);
++                    gen_movw_reg_v(r1, cpu_T[0]);
++                    zprintf("ld %s,$%04x\n", regpairnames[r1], n);
++                    break;
++                case 1:
++                    r1 = regpairmap(regpair[p], m);
++                    r2 = regpairmap(OR2_HL, m);
++                    gen_movw_v_reg(cpu_T[0], r1);
++                    gen_movw_v_reg(cpu_T[1], r2);
++                    gen_helper_addw_T0_T1_cc();
++                    gen_movw_reg_v(r2, cpu_T[0]);
++                    zprintf("add %s,%s\n", regpairnames[r2], regpairnames[r1]);
++                    break;
++                }
++                break;
++
++            case 2:
++                switch (q) {
++                case 0:
++                    switch (p) {
++                    case 0:
++                        gen_movb_v_A(cpu_T[0]);
++                        gen_movw_v_BC(cpu_A0);
++                        tcg_gen_qemu_st8(cpu_T[0], cpu_A0, MEM_INDEX);
++                        zprintf("ld (bc),a\n");
++                        break;
++                    case 1:
++                        gen_movb_v_A(cpu_T[0]);
++                        gen_movw_v_DE(cpu_A0);
++                        tcg_gen_qemu_st8(cpu_T[0], cpu_A0, MEM_INDEX);
++                        zprintf("ld (de),a\n");
++                        break;
++                    case 2:
++                        n = lduw_code(s->pc);
++                        s->pc += 2;
++                        r1 = regpairmap(OR2_HL, m);
++                        gen_movw_v_reg(cpu_T[0], r1);
++                        tcg_gen_movi_i32(cpu_A0, n);
++                        tcg_gen_qemu_st16(cpu_T[0], cpu_A0, MEM_INDEX);
++                        zprintf("ld ($%04x),%s\n", n, regpairnames[r1]);
++                        break;
++                    case 3:
++                        n = lduw_code(s->pc);
++                        s->pc += 2;
++                        gen_movb_v_A(cpu_T[0]);
++                        tcg_gen_movi_i32(cpu_A0, n);
++                        tcg_gen_qemu_st8(cpu_T[0], cpu_A0, MEM_INDEX);
++                        zprintf("ld ($%04x),a\n", n);
++                        break;
++                    }
++                    break;
++                case 1:
++                    switch (p) {
++                    case 0:
++                        gen_movw_v_BC(cpu_A0);
++                        tcg_gen_qemu_ld8u(cpu_T[0], cpu_A0, MEM_INDEX);
++                        gen_movb_A_v(cpu_T[0]);
++                        zprintf("ld a,(bc)\n");
++                        break;
++                    case 1:
++                        gen_movw_v_DE(cpu_A0);
++                        tcg_gen_qemu_ld8u(cpu_T[0], cpu_A0, MEM_INDEX);
++                        gen_movb_A_v(cpu_T[0]);
++                        zprintf("ld a,(de)\n");
++                        break;
++                    case 2:
++                        n = lduw_code(s->pc);
++                        s->pc += 2;
++                        r1 = regpairmap(OR2_HL, m);
++                        tcg_gen_movi_i32(cpu_A0, n);
++                        tcg_gen_qemu_ld16u(cpu_T[0], cpu_A0, MEM_INDEX);
++                        gen_movw_reg_v(r1, cpu_T[0]);
++                        zprintf("ld %s,($%04x)\n", regpairnames[r1], n);
++                        break;
++                    case 3:
++                        n = lduw_code(s->pc);
++                        s->pc += 2;
++                        tcg_gen_movi_i32(cpu_A0, n);
++                        tcg_gen_qemu_ld8u(cpu_T[0], cpu_A0, MEM_INDEX);
++                        gen_movb_A_v(cpu_T[0]);
++                        zprintf("ld a,($%04x)\n", n);
++                        break;
++                    }
++                    break;
++                }
++                break;
++
++            case 3:
++                switch (q) {
++                case 0:
++                    r1 = regpairmap(regpair[p], m);
++                    gen_movw_v_reg(cpu_T[0], r1);
++                    tcg_gen_addi_tl(cpu_T[0], cpu_T[0], 1);
++                    gen_movw_reg_v(r1, cpu_T[0]);
++                    zprintf("inc %s\n", regpairnames[r1]);
++                    break;
++                case 1:
++                    r1 = regpairmap(regpair[p], m);
++                    gen_movw_v_reg(cpu_T[0], r1);
++                    tcg_gen_subi_tl(cpu_T[0], cpu_T[0], 1);
++                    gen_movw_reg_v(r1, cpu_T[0]);
++                    zprintf("dec %s\n", regpairnames[r1]);
++                    break;
++                }
++                break;
++
++            case 4:
++                r1 = regmap(reg[y], m);
++                if (is_indexed(r1)) {
++                    d = ldsb_code(s->pc);
++                    s->pc++;
++                    gen_movb_v_idx(cpu_T[0], r1, d);
++                } else {
++                    gen_movb_v_reg(cpu_T[0], r1);
++                }
++                gen_helper_incb_T0_cc();
++                if (is_indexed(r1)) {
++                    gen_movb_idx_v(r1, cpu_T[0], d);
++                } else {
++                    gen_movb_reg_v(r1, cpu_T[0]);
++                }
++                if (is_indexed(r1)) {
++                    zprintf("inc (%s%c$%02x)\n", idxnames[r1], shexb(d));
++                } else {
++                    zprintf("inc %s\n", regnames[r1]);
++                }
++                break;
++
++            case 5:
++                r1 = regmap(reg[y], m);
++                if (is_indexed(r1)) {
++                    d = ldsb_code(s->pc);
++                    s->pc++;
++                    gen_movb_v_idx(cpu_T[0], r1, d);
++                } else {
++                    gen_movb_v_reg(cpu_T[0], r1);
++                }
++                gen_helper_decb_T0_cc();
++                if (is_indexed(r1)) {
++                    gen_movb_idx_v(r1, cpu_T[0], d);
++                } else {
++                    gen_movb_reg_v(r1, cpu_T[0]);
++                }
++                if (is_indexed(r1)) {
++                    zprintf("dec (%s%c$%02x)\n", idxnames[r1], shexb(d));
++                } else {
++                    zprintf("dec %s\n", regnames[r1]);
++                }
++                break;
++
++            case 6:
++                r1 = regmap(reg[y], m);
++                if (is_indexed(r1)) {
++                    d = ldsb_code(s->pc);
++                    s->pc++;
++                }
++                n = ldub_code(s->pc);
++                s->pc++;
++                tcg_gen_movi_tl(cpu_T[0], n);
++                if (is_indexed(r1)) {
++                    gen_movb_idx_v(r1, cpu_T[0], d);
++                } else {
++                    gen_movb_reg_v(r1, cpu_T[0]);
++                }
++                if (is_indexed(r1)) {
++                    zprintf("ld (%s%c$%02x),$%02x\n", idxnames[r1], shexb(d), n);
++                } else {
++                    zprintf("ld %s,$%02x\n", regnames[r1], n);
++                }
++                break;
++
++            case 7:
++                switch (y) {
++                case 0:
++                    gen_helper_rlca_cc();
++                    zprintf("rlca\n");
++                    break;
++                case 1:
++                    gen_helper_rrca_cc();
++                    zprintf("rrca\n");
++                    break;
++                case 2:
++                    gen_helper_rla_cc();
++                    zprintf("rla\n");
++                    break;
++                case 3:
++                    gen_helper_rra_cc();
++                    zprintf("rra\n");
++                    break;
++                case 4:
++                    gen_helper_daa_cc();
++                    zprintf("daa\n");
++                    break;
++                case 5:
++                    gen_helper_cpl_cc();
++                    zprintf("cpl\n");
++                    break;
++                case 6:
++                    gen_helper_scf_cc();
++                    zprintf("scf\n");
++                    break;
++                case 7:
++                    gen_helper_ccf_cc();
++                    zprintf("ccf\n");
++                    break;
++                }
++                break;
++            }
++            break;
++
++        case 1:
++            if (z == 6 && y == 6) {
++                gen_jmp_im(s->pc);
++                gen_helper_halt();
++                zprintf("halt\n");
++            } else {
++                if (z == 6) {
++                    r1 = regmap(reg[z], m);
++                    r2 = regmap(reg[y], 0);
++                } else if (y == 6) {
++                    r1 = regmap(reg[z], 0);
++                    r2 = regmap(reg[y], m);
++                } else {
++                    r1 = regmap(reg[z], m);
++                    r2 = regmap(reg[y], m);
++                }
++                if (is_indexed(r1) || is_indexed(r2)) {
++                    d = ldsb_code(s->pc);
++                    s->pc++;
++                }
++                if (is_indexed(r1)) {
++                    gen_movb_v_idx(cpu_T[0], r1, d);
++                } else {
++                    gen_movb_v_reg(cpu_T[0], r1);
++                }
++                if (is_indexed(r2)) {
++                    gen_movb_idx_v(r2, cpu_T[0], d);
++                } else {
++                    gen_movb_reg_v(r2, cpu_T[0]);
++                }
++                if (is_indexed(r1)) {
++                    zprintf("ld %s,(%s%c$%02x)\n", regnames[r2], idxnames[r1], shexb(d));
++                } else if (is_indexed(r2)) {
++                    zprintf("ld (%s%c$%02x),%s\n", idxnames[r2], shexb(d), regnames[r1]);
++                } else {
++                    zprintf("ld %s,%s\n", regnames[r2], regnames[r1]);
++                }
++            }
++            break;
++
++        case 2:
++            r1 = regmap(reg[z], m);
++            if (is_indexed(r1)) {
++                d = ldsb_code(s->pc);
++                s->pc++;
++                gen_movb_v_idx(cpu_T[0], r1, d);
++            } else {
++                gen_movb_v_reg(cpu_T[0], r1);
++            }
++            gen_alu[y](); /* places output in A */
++            if (is_indexed(r1)) {
++                zprintf("%s(%s%c$%02x)\n", alu[y], idxnames[r1], shexb(d));
++            } else {
++                zprintf("%s%s\n", alu[y], regnames[r1]);
++            }
++            break;
++
++        case 3:
++            switch (z) {
++            case 0:
++                gen_retcc(s, y, s->pc);
++                zprintf("ret %s\n", cc[y]);
++                break;
++
++            case 1:
++                switch (q) {
++                case 0:
++                    r1 = regpairmap(regpair2[p], m);
++                    gen_popw(cpu_T[0]);
++                    gen_movw_reg_v(r1, cpu_T[0]);
++                    zprintf("pop %s\n", regpairnames[r1]);
++                    break;
++                case 1:
++                    switch (p) {
++                    case 0:
++                        gen_popw(cpu_T[0]);
++                        gen_helper_jmp_T0();
++                        zprintf("ret\n");
++                        gen_eob(s);
++                        s->is_jmp = 3;
++//                      s->is_ei = 1;
++                        break;
++                    case 1:
++                        gen_ex(OR2_BC, OR2_BCX);
++                        gen_ex(OR2_DE, OR2_DEX);
++                        gen_ex(OR2_HL, OR2_HLX);
++                        zprintf("exx\n");
++                        break;
++                    case 2:
++                        r1 = regpairmap(OR2_HL, m);
++                        gen_movw_v_reg(cpu_T[0], r1);
++                        gen_helper_jmp_T0();
++                        zprintf("jp %s\n", regpairnames[r1]);
++                        gen_eob(s);
++                        s->is_jmp = 3;
++                        break;
++                    case 3:
++                        r1 = regpairmap(OR2_HL, m);
++                        gen_movw_v_reg(cpu_T[0], r1);
++                        gen_movw_SP_v(cpu_T[0]);
++                        zprintf("ld sp,%s\n", regpairnames[r1]);
++                        break;
++                    }
++                    break;
++                }
++                break;
++
++            case 2:
++                n = lduw_code(s->pc);
++                s->pc += 2;
++                gen_jcc(s, y, n, s->pc);
++                zprintf("jp %s,$%04x\n", cc[y], n);
++                break;
++
++            case 3:
++                switch (y) {
++                case 0:
++                    n = lduw_code(s->pc);
++                    s->pc += 2;
++                    gen_jmp_im(n);
++                    zprintf("jp $%04x\n", n);
++                    gen_eob(s);
++                    s->is_jmp = 3;
++                    break;
++                case 1:
++                    zprintf("cb prefix\n");
++                    prefixes |= PREFIX_CB;
++                    goto next_byte;
++                    break;
++                case 2:
++                    n = ldub_code(s->pc);
++                    s->pc++;
++                    gen_movb_v_A(cpu_T[0]);
++                    if (use_icount) {
++                        gen_io_start();
++                    }
++                    gen_helper_out_T0_im(tcg_const_tl(n));
++                    if (use_icount) {
++                        gen_io_end();
++                        gen_jmp_im(s->pc);
++                    }
++                    zprintf("out ($%02x),a\n", n);
++                    break;
++                case 3:
++                    n = ldub_code(s->pc);
++                    s->pc++;
++                    if (use_icount) {
++                        gen_io_start();
++                    }
++                    gen_helper_in_T0_im(tcg_const_tl(n));
++                    gen_movb_A_v(cpu_T[0]);
++                    if (use_icount) {
++                        gen_io_end();
++                        gen_jmp_im(s->pc);
++                    }
++                    zprintf("in a,($%02x)\n", n);
++                    break;
++                case 4:
++                    r1 = regpairmap(OR2_HL, m);
++                    gen_popw(cpu_T[1]);
++                    gen_movw_v_reg(cpu_T[0], r1);
++                    gen_pushw(cpu_T[0]);
++                    gen_movw_reg_v(r1, cpu_T[1]);
++                    zprintf("ex (sp),%s\n", regpairnames[r1]);
++                    break;
++                case 5:
++                    gen_ex(OR2_DE, OR2_HL);
++                    zprintf("ex de,hl\n");
++                    break;
++                case 6:
++                    gen_helper_di();
++                    zprintf("di\n");
++                    break;
++                case 7:
++                    gen_helper_ei();
++                    zprintf("ei\n");
++//                  gen_eob(s);
++//                  s->is_ei = 1;
++                    break;
++                }
++                break;
++
++            case 4:
++                n = lduw_code(s->pc);
++                s->pc += 2;
++                gen_callcc(s, y, n, s->pc);
++                zprintf("call %s,$%04x\n", cc[y], n);
++                break;
++
++            case 5:
++                switch (q) {
++                case 0:
++                    r1 = regpairmap(regpair2[p], m);
++                    gen_movw_v_reg(cpu_T[0], r1);
++                    gen_pushw(cpu_T[0]);
++                    zprintf("push %s\n", regpairnames[r1]);
++                    break;
++                case 1:
++                    switch (p) {
++                    case 0:
++                        n = lduw_code(s->pc);
++                        s->pc += 2;
++                        tcg_gen_movi_tl(cpu_T[0], s->pc);
++                        gen_pushw(cpu_T[0]);
++                        gen_jmp_im(n);
++                        zprintf("call $%04x\n", n);
++                        gen_eob(s);
++                        s->is_jmp = 3;
++                        break;
++                    case 1:
++                        zprintf("dd prefix\n");
++                        prefixes |= PREFIX_DD;
++                        goto next_byte;
++                        break;
++                    case 2:
++                        zprintf("ed prefix\n");
++                        prefixes |= PREFIX_ED;
++                        goto next_byte;
++                        break;
++                    case 3:
++                        zprintf("fd prefix\n");
++                        prefixes |= PREFIX_FD;
++                        goto next_byte;
++                        break;
++                    }
++                    break;
++                }
++                break;
++
++            case 6:
++                n = ldub_code(s->pc);
++                s->pc++;
++                tcg_gen_movi_tl(cpu_T[0], n);
++                gen_alu[y](); /* places output in A */
++                zprintf("%s$%02x\n", alu[y], n);
++                break;
++
++            case 7:
++                tcg_gen_movi_tl(cpu_T[0], s->pc);
++                gen_pushw(cpu_T[0]);
++                gen_jmp_im(y*8);
++                zprintf("rst $%02x\n", y*8);
++                gen_eob(s);
++                s->is_jmp = 3;
++                break;
++            }
++            break;
++        }
++    } else if (prefixes & PREFIX_CB) {
++        /* cb mode: */
++
++        int x, y, z, p, q;
++        int d;
++        int r1, r2;
++
++        if (m != MODE_NORMAL) {
++            d = ldsb_code(s->pc);
++            s->pc++;
++        }
++
++        b = ldub_code(s->pc);
++        s->pc++;
++
++        x = (b >> 6) & 0x03;
++        y = (b >> 3) & 0x07;
++        z = b & 0x07;
++        p = y >> 1;
++        q = y & 0x01;
++
++        if (m != MODE_NORMAL) {
++            r1 = regmap(OR_HLmem, m);
++            gen_movb_v_idx(cpu_T[0], r1, d);
++            if (z != 6) {
++                r2 = regmap(reg[z], 0);
++            }
++        } else {
++            r1 = regmap(reg[z], m);
++            gen_movb_v_reg(cpu_T[0], r1);
++        }
++
++        switch (x) {
++        case 0:
++            /* TODO: TST instead of SLL for R800 */
++            gen_rot_T0[y]();
++            if (m != MODE_NORMAL) {
++                gen_movb_idx_v(r1, cpu_T[0], d);
++                if (z != 6) {
++                    gen_movb_reg_v(r2, cpu_T[0]);
++                }
++            } else {
++                gen_movb_reg_v(r1, cpu_T[0]);
++            }
++            zprintf("%s %s\n", rot[y], regnames[r1]);
++            break;
++        case 1:
++            gen_helper_bit_T0(tcg_const_tl(1 << y));
++            zprintf("bit %i,%s\n", y, regnames[r1]);
++            break;
++        case 2:
++            tcg_gen_andi_tl(cpu_T[0], cpu_T[0], ~(1 << y));
++            if (m != MODE_NORMAL) {
++                gen_movb_idx_v(r1, cpu_T[0], d);
++                if (z != 6) {
++                    gen_movb_reg_v(r2, cpu_T[0]);
++                }
++            } else {
++                gen_movb_reg_v(r1, cpu_T[0]);
++            }
++            zprintf("res %i,%s\n", y, regnames[r1]);
++            break;
++        case 3:
++            tcg_gen_ori_tl(cpu_T[0], cpu_T[0], 1 << y);
++            if (m != MODE_NORMAL) {
++                gen_movb_idx_v(r1, cpu_T[0], d);
++                if (z != 6) {
++                    gen_movb_reg_v(r2, cpu_T[0]);
++                }
++            } else {
++                gen_movb_reg_v(r1, cpu_T[0]);
++            }
++            zprintf("set %i,%s\n", y, regnames[r1]);
++            break;
++        }
++
++    } else if (prefixes & PREFIX_ED) {
++        /* ed mode: */
++
++        b = ldub_code(s->pc);
++        s->pc++;
++
++        int x, y, z, p, q;
++        int n;
++        int r1, r2;
++
++        x = (b >> 6) & 0x03;
++        y = (b >> 3) & 0x07;
++        z = b & 0x07;
++        p = y >> 1;
++        q = y & 0x01;
++
++        switch (x) {
++        case 0:
++            zprintf("nop\n");
++            break;
++        case 3:
++            if (s->model == Z80_CPU_R800) {
++                switch (z) {
++                case 1:
++                    /* does mulub work with r1 == h, l, (hl) or a? */
++                    r1 = regmap(reg[y], m);
++                    gen_movb_v_reg(cpu_T[0], r1);
++                    gen_helper_mulub_cc();
++                    zprintf("mulub a,%s\n", regnames[r1]);
++                    break;
++                case 3:
++                    if (q == 0) {
++                        /* does muluw work with r1 == de or hl? */
++                        /* what is the effect of DD/FD prefixes here? */
++                        r1 = regpairmap(regpair[p], m);
++                        gen_movw_v_reg(cpu_T[0], r1);
++                        gen_helper_muluw_cc();
++                        zprintf("muluw hl,%s\n", regpairnames[r1]);
++                    } else {
++                        zprintf("nop\n");
++                    }
++                    break;
++                default:
++                    zprintf("nop\n");
++                    break;
++                }
++            } else {
++                zprintf("nop\n");
++            }
++            break;
++
++        case 1:
++            switch (z) {
++            case 0:
++                if (use_icount) {
++                    gen_io_start();
++                }
++                gen_helper_in_T0_bc_cc();
++                if (y != 6) {
++                    r1 = regmap(reg[y], m);
++                    gen_movb_reg_v(r1, cpu_T[0]);
++                    zprintf("in %s,(c)\n", regnames[r1]);
++                } else {
++                    zprintf("in (c)\n");
++                }
++                if (use_icount) {
++                    gen_io_end();
++                    gen_jmp_im(s->pc);
++                }
++                break;
++            case 1:
++                if (y != 6) {
++                    r1 = regmap(reg[y], m);
++                    gen_movb_v_reg(cpu_T[0], r1);
++                    zprintf("out (c),%s\n", regnames[r1]);
++                } else {
++                    tcg_gen_movi_tl(cpu_T[0], 0);
++                    zprintf("out (c),0\n");
++                }
++                if (use_icount) {
++                    gen_io_start();
++                }
++                gen_helper_out_T0_bc();
++                if (use_icount) {
++                    gen_io_end();
++                    gen_jmp_im(s->pc);
++                }
++                break;
++            case 2:
++                r1 = regpairmap(OR2_HL, m);
++                r2 = regpairmap(regpair[p], m);
++                gen_movw_v_reg(cpu_T[0], r1);
++                gen_movw_v_reg(cpu_T[1], r2);
++                if (q == 0) {
++                    zprintf("sbc %s,%s\n", regpairnames[r1], regpairnames[r2]);
++                    gen_helper_sbcw_T0_T1_cc();
++                } else {
++                    zprintf("adc %s,%s\n", regpairnames[r1], regpairnames[r2]);
++                    gen_helper_adcw_T0_T1_cc();
++                }
++                gen_movw_reg_v(r1, cpu_T[0]);
++                break;
++            case 3:
++                n = lduw_code(s->pc);
++                s->pc += 2;
++                r1 = regpairmap(regpair[p], m);
++                if (q == 0) {
++                    gen_movw_v_reg(cpu_T[0], r1);
++                    tcg_gen_movi_i32(cpu_A0, n);
++                    tcg_gen_qemu_st16(cpu_T[0], cpu_A0, MEM_INDEX);
++                    zprintf("ld ($%02x),%s\n", n, regpairnames[r1]);
++                } else {
++                    tcg_gen_movi_i32(cpu_A0, n);
++                    tcg_gen_qemu_ld16u(cpu_T[0], cpu_A0, MEM_INDEX);
++                    gen_movw_reg_v(r1, cpu_T[0]);
++                    zprintf("ld %s,($%02x)\n", regpairnames[r1], n);
++                }
++                break;
++            case 4:
++                zprintf("neg\n");
++                gen_helper_neg_cc();
++                break;
++            case 5:
++                /* FIXME */
++                gen_popw(cpu_T[0]);
++                gen_helper_jmp_T0();
++                gen_helper_ri();
++                if (q == 0) {
++                    zprintf("retn\n");
++                } else {
++                    zprintf("reti\n");
++                }
++                gen_eob(s);
++                s->is_jmp = 3;
++//              s->is_ei = 1;
++                break;
++            case 6:
++                gen_helper_imode(tcg_const_tl(imode[y]));
++                zprintf("im im[%i]\n", imode[y]);
++//              gen_eob(s);
++//              s->is_ei = 1;
++                break;
++            case 7:
++                switch (y) {
++                case 0:
++                    gen_helper_ld_I_A();
++                    zprintf("ld i,a\n");
++                    break;
++                case 1:
++                    gen_helper_ld_R_A();
++                    zprintf("ld r,a\n");
++                    break;
++                case 2:
++                    gen_helper_ld_A_I();
++                    zprintf("ld a,i\n");
++                    break;
++                case 3:
++                    gen_helper_ld_A_R();
++                    zprintf("ld a,r\n");
++                    break;
++                case 4:
++                    gen_movb_v_HLmem(cpu_T[0]);
++                    gen_helper_rrd_cc();
++                    gen_movb_HLmem_v(cpu_T[0]);
++                    zprintf("rrd\n");
++                    break;
++                case 5:
++                    gen_movb_v_HLmem(cpu_T[0]);
++                    gen_helper_rld_cc();
++                    gen_movb_HLmem_v(cpu_T[0]);
++                    zprintf("rld\n");
++                    break;
++                case 6:
++                case 7:
++                    zprintf("nop2\n");
++                    /* nop */
++                    break;
++                }
++                break;
++            }
++            break;
++
++        case 2:
++            /* FIXME */
++            if (y >= 4) {
++                switch (z) {
++                case 0: /* ldi/ldd/ldir/lddr */
++                    gen_movw_v_HL(cpu_A0);
++                    tcg_gen_qemu_ld8u(cpu_T[0], cpu_A0, MEM_INDEX);
++                    gen_movw_v_DE(cpu_A0);
++                    tcg_gen_qemu_st8(cpu_T[0], cpu_A0, MEM_INDEX);
++
++                    if (!(y & 1)) {
++                        gen_helper_bli_ld_inc_cc();
++                    } else {
++                        gen_helper_bli_ld_dec_cc();
++                    }
++                    if ((y & 2)) {
++                        gen_helper_bli_ld_rep(tcg_const_tl(s->pc));
++                        gen_eob(s);
++                        s->is_jmp = 3;
++                    }
++                    break;
++
++                case 1: /* cpi/cpd/cpir/cpdr */
++                    gen_movw_v_HL(cpu_A0);
++                    tcg_gen_qemu_ld8u(cpu_T[0], cpu_A0, MEM_INDEX);
++                    gen_helper_bli_cp_cc();
++
++                    if (!(y & 1)) {
++                        gen_helper_bli_cp_inc_cc();
++                    } else {
++                        gen_helper_bli_cp_dec_cc();
++                    }
++                    if ((y & 2)) {
++                        gen_helper_bli_cp_rep(tcg_const_tl(s->pc));
++                        gen_eob(s);
++                        s->is_jmp = 3;
++                    }
++                    break;
++
++                case 2: /* ini/ind/inir/indr */
++                    if (use_icount) {
++                        gen_io_start();
++                    }
++                    gen_helper_in_T0_bc_cc();
++                    if (use_icount) {
++                        gen_io_end();
++                    }
++                    gen_movw_v_HL(cpu_A0);
++                    tcg_gen_qemu_st8(cpu_T[0], cpu_A0, MEM_INDEX);
++                    if (!(y & 1)) {
++                        gen_helper_bli_io_T0_inc(0);
++                    } else {
++                        gen_helper_bli_io_T0_dec(0);
++                    }
++                    if ((y & 2)) {
++                        gen_helper_bli_io_rep(tcg_const_tl(s->pc));
++                        gen_eob(s);
++                        s->is_jmp = 3;
++                    } else if (use_icount) {
++                        gen_jmp_im(s->pc);
++                    }
++                    break;
++
++                case 3: /* outi/outd/otir/otdr */
++                    gen_movw_v_HL(cpu_A0);
++                    tcg_gen_qemu_ld8u(cpu_T[0], cpu_A0, MEM_INDEX);
++                    if (use_icount) {
++                        gen_io_start();
++                    }
++                    gen_helper_out_T0_bc();
++                    if (use_icount) {
++                        gen_io_end();
++                    }
++                    if (!(y & 1)) {
++                        gen_helper_bli_io_T0_inc(1);
++                    } else {
++                        gen_helper_bli_io_T0_dec(1);
++                    }
++                    if ((y & 2)) {
++                        gen_helper_bli_io_rep(tcg_const_tl(s->pc));
++                        gen_eob(s);
++                        s->is_jmp = 3;
++                    } else if (use_icount) {
++                        gen_jmp_im(s->pc);
++                    }
++                    break;
++                }
++
++                zprintf("%s\n", bli[y-4][z]);
++                break;
++            }
++        }
++    }
++
++    prefixes = 0;
++
++    /* now check op code */
++//    switch (b) {
++//    default:
++//        goto illegal_op;
++//    }
++    /* lock generation */
++    return s->pc;
++ illegal_op:
++    /* XXX: ensure that no lock was generated */
++    gen_exception(s, EXCP06_ILLOP, pc_start - s->cs_base);
++    return s->pc;
++}
++
++#define CC_SZHPNC (CC_S | CC_Z | CC_H | CC_P | CC_N | CC_C)
++#define CC_SZHPN (CC_S | CC_Z | CC_H | CC_P | CC_N)
++
++void z80_translate_init(void)
++{
++    cpu_env = tcg_global_reg_new_ptr(TCG_AREG0, "env");
++
++#if TARGET_LONG_BITS > HOST_LONG_BITS
++    cpu_T[0] = tcg_global_mem_new_i32(TCG_AREG0, offsetof(CPUState, t0), "T0");
++    cpu_T[1] = tcg_global_mem_new_i32(TCG_AREG0, offsetof(CPUState, t1), "T1");
++#else
++    cpu_T[0] = tcg_global_reg_new_i32(TCG_AREG1, "T0");
++    cpu_T[1] = tcg_global_reg_new_i32(TCG_AREG2, "T1");
++#endif
++    cpu_A0 = tcg_global_mem_new_i32(TCG_AREG0, offsetof(CPUState, a0), "A0");
++
++    /* register helpers */
++#define GEN_HELPER 2
++#include "helper.h"
++}
++
++/* generate intermediate code in gen_opc_buf and gen_opparam_buf for
++   basic block 'tb'. If search_pc is TRUE, also generate PC
++   information for each intermediate instruction. */
++static inline int gen_intermediate_code_internal(CPUState *env,
++                                                 TranslationBlock *tb,
++                                                 int search_pc)
++{
++    DisasContext dc1, *dc = &dc1;
++    target_ulong pc_ptr;
++    uint16_t *gen_opc_end;
++    CPUBreakpoint *bp;
++    int flags, j, lj, cflags;
++    target_ulong pc_start;
++    target_ulong cs_base;
++    int num_insns;
++    int max_insns;
++
++    /* generate intermediate code */
++    pc_start = tb->pc;
++    cs_base = tb->cs_base;
++    flags = tb->flags;
++    cflags = tb->cflags;
++
++    dc->singlestep_enabled = env->singlestep_enabled;
++    dc->cs_base = cs_base;
++    dc->tb = tb;
++    dc->flags = flags;
++    dc->jmp_opt = !(env->singlestep_enabled ||
++                    (flags & HF_INHIBIT_IRQ_MASK)
++#ifndef CONFIG_SOFTMMU
++                    || (flags & HF_SOFTMMU_MASK)
++#endif
++                    );
++
++    gen_opc_ptr = gen_opc_buf;
++    gen_opc_end = gen_opc_buf + OPC_MAX_SIZE;
++    gen_opparam_ptr = gen_opparam_buf;
++
++    dc->is_jmp = DISAS_NEXT;
++    pc_ptr = pc_start;
++    lj = -1;
++    dc->model = env->model;
++
++    num_insns = 0;
++    max_insns = tb->cflags & CF_COUNT_MASK;
++    if (max_insns == 0) {
++        max_insns = CF_COUNT_MASK;
++    }
++
++    gen_icount_start();
++    for (;;) {
++        if (unlikely(!QTAILQ_EMPTY(&env->breakpoints))) {
++            QTAILQ_FOREACH(bp, &env->breakpoints, entry) {
++                if (bp->pc == pc_ptr) {
++                    gen_debug(dc, pc_ptr - dc->cs_base);
++                    break;
++                }
++            }
++        }
++        if (search_pc) {
++            j = gen_opc_ptr - gen_opc_buf;
++            if (lj < j) {
++                lj++;
++                while (lj < j) {
++                    gen_opc_instr_start[lj++] = 0;
++                }
++            }
++            gen_opc_pc[lj] = pc_ptr;
++            gen_opc_instr_start[lj] = 1;
++            gen_opc_icount[lj] = num_insns;
++        }
++        if (num_insns + 1 == max_insns && (tb->cflags & CF_LAST_IO)) {
++            gen_io_start();
++        }
++
++        pc_ptr = disas_insn(dc, pc_ptr);
++        num_insns++;
++        /* stop translation if indicated */
++        if (dc->is_jmp) {
++            break;
++        }
++        /* if single step mode, we generate only one instruction and
++           generate an exception */
++        /* if irq were inhibited with HF_INHIBIT_IRQ_MASK, we clear
++           the flag and abort the translation to give the irqs a
++           change to be happen */
++        if (dc->singlestep_enabled ||
++            (flags & HF_INHIBIT_IRQ_MASK)) {
++            gen_jmp_im(pc_ptr - dc->cs_base);
++            gen_eob(dc);
++            break;
++        }
++        /* if too long translation, stop generation too */
++        if (gen_opc_ptr >= gen_opc_end ||
++            (pc_ptr - pc_start) >= (TARGET_PAGE_SIZE - 32) ||
++            num_insns >= max_insns) {
++            gen_jmp_im(pc_ptr - dc->cs_base);
++            gen_eob(dc);
++            break;
++        }
++        if (singlestep) {
++            gen_jmp_im(pc_ptr - dc->cs_base);
++            gen_eob(dc);
++            break;
++        }
++    }
++    if (tb->cflags & CF_LAST_IO) {
++        gen_io_end();
++    }
++    gen_icount_end(tb, num_insns);
++    *gen_opc_ptr = INDEX_op_end;
++    /* we don't forget to fill the last values */
++    if (search_pc) {
++        j = gen_opc_ptr - gen_opc_buf;
++        lj++;
++        while (lj <= j) {
++            gen_opc_instr_start[lj++] = 0;
++        }
++    }
++
++#ifdef DEBUG_DISAS
++    log_cpu_state_mask(CPU_LOG_TB_CPU, env, 0);
++    if (qemu_loglevel_mask(CPU_LOG_TB_IN_ASM)) {
++        qemu_log("----------------\n");
++        qemu_log("IN: %s\n", lookup_symbol(pc_start));
++        log_target_disas(pc_start, pc_ptr - pc_start, 0);
++        qemu_log("\n");
++    }
++#endif
++
++    if (!search_pc) {
++        tb->size = pc_ptr - pc_start;
++        tb->icount = num_insns;
++    }
++    return 0;
++}
++
++void gen_intermediate_code(CPUState *env, TranslationBlock *tb)
++{
++    gen_intermediate_code_internal(env, tb, 0);
++}
++
++void gen_intermediate_code_pc(CPUState *env, TranslationBlock *tb)
++{
++    gen_intermediate_code_internal(env, tb, 1);
++}
++
++void gen_pc_load(CPUState *env, TranslationBlock *tb,
++                 unsigned long searched_pc, int pc_pos, void *puc)
++{
++    env->pc = gen_opc_pc[pc_pos];
++}
+diff -Nuraw qemu-0.12.4-unpatched/z80-dis.c qemu-0.12.4+backport/z80-dis.c
+--- qemu-0.12.4-unpatched/z80-dis.c	1970-01-01 00:00:00.000000000 +0000
++++ qemu-0.12.4+backport/z80-dis.c	2026-12-19 15:13:21.598555739 +0000
+@@ -0,0 +1,621 @@
++/* Print Z80 and R800 instructions
++   Copyright 2005 Free Software Foundation, Inc.
++   Contributed by Arnold Metselaar <arnold_m@operamail.com>
++
++   Taken from GDB
++
++   This file is free software; you can redistribute it and/or modify
++   it under the terms of the GNU General Public License as published by
++   the Free Software Foundation; either version 2 of the License, or
++   (at your option) any later version.
++
++   This program is distributed in the hope that it will be useful,
++   but WITHOUT ANY WARRANTY; without even the implied warranty of
++   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++   GNU General Public License for more details.
++
++   You should have received a copy of the GNU General Public License
++   along with this program; if not, write to the Free Software
++   Foundation, Inc., 51 Franklin Street - Fifth Floor, Boston,
++   MA 02110-1301, USA.  */
++
++#include "dis-asm.h"
++#include <stdio.h>
++
++struct buffer
++{
++  bfd_vma base;
++  int n_fetch;
++  int n_used;
++  signed char data[4];
++} ;
++
++typedef int (*func)(struct buffer *, disassemble_info *, const char *);
++
++struct tab_elt
++{
++  unsigned char val;
++  unsigned char mask;
++  func          fp;
++  const char *  text;
++} ;
++
++#define TXTSIZ 24
++/* Names of 16-bit registers.  */
++static const char * rr_str[] = { "bc", "de", "hl", "sp" };
++/* Names of 8-bit registers.  */
++static const char * r_str[]  = { "b", "c", "d", "e", "h", "l", "(hl)", "a" };
++/* Texts for condition codes.  */
++static const char * cc_str[] = { "nz", "z", "nc", "c", "po", "pe", "p", "m" };
++/* Instruction names for 8-bit arithmetic, operand "a" is often implicit */
++static const char * arit_str[] =
++{
++  "add a,", "adc a,", "sub ", "sbc a,", "and ", "xor ", "or ", "cp "
++} ;
++
++static int
++fetch_data (struct buffer *buf, disassemble_info * info, int n)
++{
++  int r;
++
++  if (buf->n_fetch + n > 4)
++    abort ();
++
++  r = info->read_memory_func (buf->base + buf->n_fetch,
++			      (unsigned char*) buf->data + buf->n_fetch,
++			      n, info);
++  if (r == 0)
++    buf->n_fetch += n;
++  return !r;
++}
++
++static int
++prt (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  info->fprintf_func (info->stream, "%s", txt);
++  buf->n_used = buf->n_fetch;
++  return 1;
++}
++
++static int
++prt_e (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  char e;
++  int target_addr;
++
++  if (fetch_data (buf, info, 1))
++    {
++      e = buf->data[1];
++      target_addr = (buf->base + 2 + e) & 0xffff;
++      buf->n_used = buf->n_fetch;
++      info->fprintf_func (info->stream, "%s0x%04x", txt, target_addr);
++    }
++  else
++    buf->n_used = -1;
++
++  return buf->n_used;
++}
++
++static int
++jr_cc (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  char mytxt[TXTSIZ];
++
++  snprintf (mytxt, TXTSIZ, txt, cc_str[(buf->data[0] >> 3) & 3]);
++  return prt_e (buf, info, mytxt);
++}
++
++static int
++prt_nn (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  int nn;
++  unsigned char *p;
++
++  p = (unsigned char*) buf->data + buf->n_fetch;
++  if (fetch_data (buf, info, 2))
++    {
++      nn = p[0] + (p[1] << 8);
++      info->fprintf_func (info->stream, txt, nn);
++      buf->n_used = buf->n_fetch;
++    }
++  else
++    buf->n_used = -1;
++  return buf->n_used;
++}
++
++static int
++prt_rr_nn (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  char mytxt[TXTSIZ];
++
++  snprintf (mytxt, TXTSIZ, txt, rr_str[(buf->data[0] >> 4) & 3]);
++  return prt_nn (buf, info, mytxt);
++}
++
++static int
++prt_rr (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  info->fprintf_func (info->stream, "%s%s", txt,
++		      rr_str[(buf->data[buf->n_fetch - 1] >> 4) & 3]);
++  buf->n_used = buf->n_fetch;
++  return buf->n_used;
++}
++
++static int
++prt_n (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  int n;
++  unsigned char *p;
++
++  p = (unsigned char*) buf->data + buf->n_fetch;
++
++  if (fetch_data (buf, info, 1))
++    {
++      n = p[0];
++      info->fprintf_func (info->stream, txt, n);
++      buf->n_used = buf->n_fetch;
++    }
++  else
++    buf->n_used = -1;
++
++  return buf->n_used;
++}
++
++static int
++ld_r_n (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  char mytxt[TXTSIZ];
++
++  snprintf (mytxt, TXTSIZ, txt, r_str[(buf->data[0] >> 3) & 7]);
++  return prt_n (buf, info, mytxt);
++}
++
++static int
++prt_r (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  info->fprintf_func (info->stream, txt,
++		      r_str[(buf->data[buf->n_fetch - 1] >> 3) & 7]);
++  buf->n_used = buf->n_fetch;
++  return buf->n_used;
++}
++
++static int
++ld_r_r (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  info->fprintf_func (info->stream, txt,
++		      r_str[(buf->data[buf->n_fetch - 1] >> 3) & 7],
++		      r_str[buf->data[buf->n_fetch - 1] & 7]);
++  buf->n_used = buf->n_fetch;
++  return buf->n_used;
++}
++
++static int
++arit_r (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  info->fprintf_func (info->stream, txt,
++		      arit_str[(buf->data[buf->n_fetch - 1] >> 3) & 7],
++		      r_str[buf->data[buf->n_fetch - 1] & 7]);
++  buf->n_used = buf->n_fetch;
++  return buf->n_used;
++}
++
++static int
++prt_cc (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  info->fprintf_func (info->stream, "%s%s", txt,
++		      cc_str[(buf->data[0] >> 3) & 7]);
++  buf->n_used = buf->n_fetch;
++  return buf->n_used;
++}
++
++static int
++pop_rr (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  static const char *rr_stack[] = { "bc","de","hl","af"};
++
++  info->fprintf_func (info->stream, "%s %s", txt,
++		      rr_stack[(buf->data[0] >> 4) & 3]);
++  buf->n_used = buf->n_fetch;
++  return buf->n_used;
++}
++
++
++static int
++jp_cc_nn (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  char mytxt[TXTSIZ];
++
++  snprintf (mytxt,TXTSIZ,
++	    "%s%s,0x%%04x", txt, cc_str[(buf->data[0] >> 3) & 7]);
++  return prt_nn (buf, info, mytxt);
++}
++
++static int
++arit_n (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  char mytxt[TXTSIZ];
++
++  snprintf (mytxt,TXTSIZ, txt, arit_str[(buf->data[0] >> 3) & 7]);
++  return prt_n (buf, info, mytxt);
++}
++
++static int
++rst (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  info->fprintf_func (info->stream, txt, buf->data[0] & 0x38);
++  buf->n_used = buf->n_fetch;
++  return buf->n_used;
++}
++
++
++static int
++cis (struct buffer *buf, disassemble_info * info, const char *txt ATTRIBUTE_UNUSED)
++{
++  static const char * opar[] = { "ld", "cp", "in", "out" };
++  const char * op;
++  char c;
++
++  c = buf->data[1];
++  op = ((0x13 & c) == 0x13) ? "ot" : (opar[c & 3]);
++  info->fprintf_func (info->stream,
++		      "%s%c%s", op,
++		      (c & 0x08) ? 'd' : 'i',
++		      (c & 0x10) ? "r" : "");
++  buf->n_used = 2;
++  return buf->n_used;
++}
++
++static int
++dump (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  int i;
++
++  info->fprintf_func (info->stream, "defb ");
++  for (i = 0; txt[i]; ++i)
++    info->fprintf_func (info->stream, i ? ", 0x%02x" : "0x%02x",
++			(unsigned char) buf->data[i]);
++  buf->n_used = i;
++  return buf->n_used;
++}
++
++/* Table to disassemble machine codes with prefix 0xED.  */
++struct tab_elt opc_ed[] =
++{
++  { 0x70, 0xFF, prt, "in f,(c)" },
++  { 0x70, 0xFF, dump, "xx" },
++  { 0x40, 0xC7, prt_r, "in %s,(c)" },
++  { 0x71, 0xFF, prt, "out (c),0" },
++  { 0x70, 0xFF, dump, "xx" },
++  { 0x41, 0xC7, prt_r, "out (c),%s" },
++  { 0x42, 0xCF, prt_rr, "sbc hl," },
++  { 0x43, 0xCF, prt_rr_nn, "ld (0x%%04x),%s" },
++  { 0x44, 0xFF, prt, "neg" },
++  { 0x45, 0xFF, prt, "retn" },
++  { 0x46, 0xFF, prt, "im 0" },
++  { 0x47, 0xFF, prt, "ld i,a" },
++  { 0x4A, 0xCF, prt_rr, "adc hl," },
++  { 0x4B, 0xCF, prt_rr_nn, "ld %s,(0x%%04x)" },
++  { 0x4D, 0xFF, prt, "reti" },
++  { 0x56, 0xFF, prt, "im 1" },
++  { 0x57, 0xFF, prt, "ld a,i" },
++  { 0x5E, 0xFF, prt, "im 2" },
++  { 0x67, 0xFF, prt, "rrd" },
++  { 0x6F, 0xFF, prt, "rld" },
++  { 0xA0, 0xE4, cis, "" },
++  { 0xC3, 0xFF, prt, "muluw hl,bc" },
++  { 0xC5, 0xE7, prt_r, "mulub a,%s" },
++  { 0xF3, 0xFF, prt, "muluw hl,sp" },
++  { 0x00, 0x00, dump, "xx" }
++};
++
++static int
++pref_ed (struct buffer * buf, disassemble_info * info, 
++	 const char* txt ATTRIBUTE_UNUSED)
++{
++  struct tab_elt *p;
++
++  if (fetch_data(buf, info, 1))
++    {
++      for (p = opc_ed; p->val != (buf->data[1] & p->mask); ++p)
++	;
++      p->fp (buf, info, p->text);
++    }
++  else
++    buf->n_used = -1;
++
++  return buf->n_used;
++}
++
++/* Instruction names for the instructions addressing single bits.  */
++static const char *cb1_str[] = { "", "bit", "res", "set"};
++/* Instruction names for shifts and rotates.  */
++static const char *cb2_str[] =
++{
++  "rlc", "rrc", "rl", "rr", "sla", "sra", "sli", "srl"
++};
++
++static int
++pref_cb (struct buffer * buf, disassemble_info * info,
++	 const char* txt ATTRIBUTE_UNUSED)
++{
++  if (fetch_data (buf, info, 1))
++    {
++      buf->n_used = 2;
++      if ((buf->data[1] & 0xc0) == 0)
++	info->fprintf_func (info->stream, "%s %s",
++			    cb2_str[(buf->data[1] >> 3) & 7],
++			    r_str[buf->data[1] & 7]);
++      else
++	info->fprintf_func (info->stream, "%s %d,%s",
++			    cb1_str[(buf->data[1] >> 6) & 3],
++			    (buf->data[1] >> 3) & 7,
++			    r_str[buf->data[1] & 7]);
++    }
++  else
++    buf->n_used = -1;
++
++  return buf->n_used;
++}
++
++static int
++addvv (struct buffer * buf, disassemble_info * info, const char* txt)
++{
++  info->fprintf_func (info->stream, "add %s,%s", txt, txt);
++
++  return buf->n_used = buf->n_fetch;
++}
++
++static int
++ld_v_v (struct buffer * buf, disassemble_info * info, const char* txt)
++{
++  char mytxt[TXTSIZ];
++
++  snprintf (mytxt, TXTSIZ, "ld %s%%s,%s%%s", txt, txt);
++  return ld_r_r (buf, info, mytxt);
++}
++
++static int
++prt_d (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  int d;
++  signed char *p;
++
++  p = buf->data + buf->n_fetch;
++
++  if (fetch_data (buf, info, 1))
++    {
++      d = p[0];
++      info->fprintf_func (info->stream, txt, d);
++      buf->n_used = buf->n_fetch;
++    }
++  else
++    buf->n_used = -1;
++
++  return buf->n_used;
++}
++
++static int
++prt_d_n (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  char mytxt[TXTSIZ];
++  int d;
++  signed char *p;
++
++  p = buf->data + buf->n_fetch;
++
++  if (fetch_data (buf, info, 1))
++    {
++      d = p[0];
++      snprintf (mytxt, TXTSIZ, txt, d);
++      return prt_n (buf, info, mytxt);
++    }
++  else
++    buf->n_used = -1;
++
++  return buf->n_used;
++}
++
++static int
++arit_d (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  char mytxt[TXTSIZ];
++  signed char c;
++
++  c = buf->data[buf->n_fetch - 1];
++  snprintf (mytxt, TXTSIZ, txt, arit_str[(c >> 3) & 7]);
++  return prt_d (buf, info, mytxt);
++}
++
++static int
++ld_r_d (struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  char mytxt[TXTSIZ];
++  signed char c;
++
++  c = buf->data[buf->n_fetch - 1];
++  snprintf (mytxt, TXTSIZ, txt, r_str[(c >> 3) & 7]);
++  return prt_d (buf, info, mytxt);
++}
++
++static int
++ld_d_r(struct buffer *buf, disassemble_info * info, const char *txt)
++{
++  char mytxt[TXTSIZ];
++  signed char c;
++
++  c = buf->data[buf->n_fetch - 1];
++  snprintf (mytxt, TXTSIZ, txt, r_str[c & 7]);
++  return prt_d (buf, info, mytxt);
++}
++
++static int
++pref_xd_cb (struct buffer * buf, disassemble_info * info, const char* txt)
++{
++  if (fetch_data (buf, info, 2))
++    {
++      int d;
++      char arg[TXTSIZ];
++      signed char *p;
++
++      buf->n_used = 4;
++      p = buf->data;
++      d = p[2];
++
++      if (((p[3] & 0xC0) == 0x40) || ((p[3] & 7) == 0x06))
++	snprintf (arg, TXTSIZ, "(%s%+d)", txt, d);
++      else
++	snprintf (arg, TXTSIZ, "(%s%+d),%s", txt, d, r_str[p[3] & 7]);
++
++      if ((p[3] & 0xc0) == 0)
++	info->fprintf_func (info->stream, "%s %s",
++			    cb2_str[(buf->data[3] >> 3) & 7],
++			    arg);
++      else
++	info->fprintf_func (info->stream, "%s %d,%s",
++			    cb1_str[(buf->data[3] >> 6) & 3],
++			    (buf->data[3] >> 3) & 7,
++			    arg);
++    }
++  else
++    buf->n_used = -1;
++
++  return buf->n_used;
++}
++
++/* Table to disassemble machine codes with prefix 0xDD or 0xFD.  */
++static struct tab_elt opc_ind[] =
++{
++  { 0x24, 0xF7, prt_r, "inc %s%%s" },
++  { 0x25, 0xF7, prt_r, "dec %s%%s" },
++  { 0x26, 0xF7, ld_r_n, "ld %s%%s,0x%%%%02x" },
++  { 0x21, 0xFF, prt_nn, "ld %s,0x%%04x" },
++  { 0x22, 0xFF, prt_nn, "ld (0x%%04x),%s" },
++  { 0x2A, 0xFF, prt_nn, "ld %s,(0x%%04x)" },
++  { 0x23, 0xFF, prt, "inc %s" },
++  { 0x2B, 0xFF, prt, "dec %s" },
++  { 0x29, 0xFF, addvv, "%s" },
++  { 0x09, 0xCF, prt_rr, "add %s," },
++  { 0x34, 0xFF, prt_d, "inc (%s%%+d)" },
++  { 0x35, 0xFF, prt_d, "dec (%s%%+d)" },
++  { 0x36, 0xFF, prt_d_n, "ld (%s%%+d),0x%%%%02x" },
++
++  { 0x76, 0xFF, dump, "h" },
++  { 0x46, 0xC7, ld_r_d, "ld %%s,(%s%%%%+d)" },
++  { 0x70, 0xF8, ld_d_r, "ld (%s%%%%+d),%%s" },
++  { 0x64, 0xF6, ld_v_v, "%s" },
++  { 0x60, 0xF0, ld_r_r, "ld %s%%s,%%s" },
++  { 0x44, 0xC6, ld_r_r, "ld %%s,%s%%s" },
++
++  { 0x86, 0xC7, arit_d, "%%s(%s%%%%+d)" },
++  { 0x84, 0xC6, arit_r, "%%s%s%%s" },
++
++  { 0xE1, 0xFF, prt, "pop %s" },
++  { 0xE5, 0xFF, prt, "push %s" },
++  { 0xCB, 0xFF, pref_xd_cb, "%s" },
++  { 0xE3, 0xFF, prt, "ex (sp),%s" },
++  { 0xE9, 0xFF, prt, "jp (%s)" },
++  { 0xF9, 0xFF, prt, "ld sp,%s" },
++  { 0x00, 0x00, dump, "?" },
++} ;
++
++static int
++pref_ind (struct buffer * buf, disassemble_info * info, const char* txt)
++{
++  if (fetch_data (buf, info, 1))
++    {
++      char mytxt[TXTSIZ];
++      struct tab_elt *p;
++
++      for (p = opc_ind; p->val != (buf->data[1] & p->mask); ++p)
++	;
++      snprintf (mytxt, TXTSIZ, p->text, txt);
++      p->fp (buf, info, mytxt);
++    }
++  else
++    buf->n_used = -1;
++
++  return buf->n_used;
++}
++
++/* Table to disassemble machine codes without prefix.  */
++static struct tab_elt opc_main[] =
++{
++  { 0x00, 0xFF, prt, "nop" },
++  { 0x01, 0xCF, prt_rr_nn, "ld %s,0x%%04x" },
++  { 0x02, 0xFF, prt, "ld (bc),a" },
++  { 0x03, 0xCF, prt_rr, "inc " },
++  { 0x04, 0xC7, prt_r, "inc %s" },
++  { 0x05, 0xC7, prt_r, "dec %s" },
++  { 0x06, 0xC7, ld_r_n, "ld %s,0x%%02x" },
++  { 0x07, 0xFF, prt, "rlca" },
++  { 0x08, 0xFF, prt, "ex af,af'" },
++  { 0x09, 0xCF, prt_rr, "add hl," },
++  { 0x0A, 0xFF, prt, "ld a,(bc)" },
++  { 0x0B, 0xCF, prt_rr, "dec " },
++  { 0x0F, 0xFF, prt, "rrca" },
++  { 0x10, 0xFF, prt_e, "djnz " },
++  { 0x12, 0xFF, prt, "ld (de),a" },
++  { 0x17, 0xFF, prt, "rla" },
++  { 0x18, 0xFF, prt_e, "jr "},
++  { 0x1A, 0xFF, prt, "ld a,(de)" },
++  { 0x1F, 0xFF, prt, "rra" },
++  { 0x20, 0xE7, jr_cc, "jr %s,"},
++  { 0x22, 0xFF, prt_nn, "ld (0x%04x),hl" },
++  { 0x27, 0xFF, prt, "daa"},
++  { 0x2A, 0xFF, prt_nn, "ld hl,(0x%04x)" },
++  { 0x2F, 0xFF, prt, "cpl" },
++  { 0x32, 0xFF, prt_nn, "ld (0x%04x),a" },
++  { 0x37, 0xFF, prt, "scf" },
++  { 0x3A, 0xFF, prt_nn, "ld a,(0x%04x)" },
++  { 0x3F, 0xFF, prt, "ccf" },
++
++  { 0x76, 0xFF, prt, "halt" },
++  { 0x40, 0xC0, ld_r_r, "ld %s,%s"},
++
++  { 0x80, 0xC0, arit_r, "%s%s" },
++
++  { 0xC0, 0xC7, prt_cc, "ret " },
++  { 0xC1, 0xCF, pop_rr, "pop" },
++  { 0xC2, 0xC7, jp_cc_nn, "jp " },
++  { 0xC3, 0xFF, prt_nn, "jp 0x%04x" },
++  { 0xC4, 0xC7, jp_cc_nn, "call " },
++  { 0xC5, 0xCF, pop_rr, "push" },
++  { 0xC6, 0xC7, arit_n, "%s0x%%02x" },
++  { 0xC7, 0xC7, rst, "rst 0x%02x" },
++  { 0xC9, 0xFF, prt, "ret" },
++  { 0xCB, 0xFF, pref_cb, "" },
++  { 0xCD, 0xFF, prt_nn, "call 0x%04x" },
++  { 0xD3, 0xFF, prt_n, "out (0x%02x),a" },
++  { 0xD9, 0xFF, prt, "exx" },
++  { 0xDB, 0xFF, prt_n, "in a,(0x%02x)" },
++  { 0xDD, 0xFF, pref_ind, "ix" },
++  { 0xE3, 0xFF, prt, "ex (sp),hl" },
++  { 0xE9, 0xFF, prt, "jp (hl)" },
++  { 0xEB, 0xFF, prt, "ex de,hl" },
++  { 0xED, 0xFF, pref_ed, ""},
++  { 0xF3, 0xFF, prt, "di" },
++  { 0xF9, 0xFF, prt, "ld sp,hl" },
++  { 0xFB, 0xFF, prt, "ei" },
++  { 0xFD, 0xFF, pref_ind, "iy" },
++  { 0x00, 0x00, prt, "????" },
++} ;
++
++int
++print_insn_z80 (bfd_vma addr, disassemble_info * info)
++{
++  struct buffer buf;
++  struct tab_elt *p;
++
++  buf.base = addr;
++  buf.n_fetch = 0;
++  buf.n_used = 0;
++
++  if (! fetch_data (& buf, info, 1))
++    return -1;
++
++  for (p = opc_main; p->val != (buf.data[0] & p->mask); ++p)
++    ;
++  p->fp (& buf, info, p->text);
++
++  return buf.n_used;
++}
