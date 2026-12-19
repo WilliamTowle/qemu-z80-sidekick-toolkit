@@ -1,0 +1,136 @@
+#!/usr/bin/make
+
+.PHONY: default
+default: help
+
+
+TOPLEV?=${CURDIR}
+
+DOWNLOAD_DIR=${TOPLEV}/downloads
+
+${DOWNLOAD_DIR}: ; @mkdir -p $@
+
+
+include Makefile.functions
+
+
+##	Upstream QEmu [for PC]
+
+QEMU_VERSION=0.12.4
+#QEMU_VERSION=0.12.5
+#QEMU_VERSION=0.15.0
+#QEMU_VERSION=11.2.0-rc4
+
+QEMU_SRC_TARBALL=${DOWNLOAD_DIR}/qemu-src/$(strip \
+	$(if $(filter 0.12.%,${QEMU_VERSION}),qemu-${QEMU_VERSION}.tar.gz,) \
+	$(if $(filter 11.%,${QEMU_VERSION}),qemu-${QEMU_VERSION}.tar.xz,) \
+	)
+QEMU_SRC_URL=https://download.qemu.org/$(notdir ${QEMU_SRC_TARBALL})
+
+
+.PHONY: download-upstream
+
+download-upstream: | ${DOWNLOAD_DIR}
+	@$(call download_file,${QEMU_SRC_TARBALL},${QEMU_SRC_URL})
+
+
+##	qemu-z80 fork
+
+# Original repository:
+#	http://repo.or.cz/qemu/z80.git/snapshot/fe3c2ea8e0859a7fdd1193f0085b82146b5e97c4.tar.gz
+
+# Building qemu-z80 requires build-essential plus zlib1g-dev and
+# libsdl1.2debian packages:
+#	./configure --target-list=z80-softmmu
+#	...produces ./z80-softmmu/qemu-system-z80
+
+# Adding the "skeleton" patch adds support for '-M zaphod' and ability to
+# run the tally.bin kernel:
+#	z80-softmmu/qemu-system-z80 -M zaphod -kernel ../../zaphodtt.bin
+# ...and to disassemble/dump physical RAM from the monitor:
+#	xp /10i 0
+
+
+#GITHUB_COMMIT_ID=WilliamTowle:fe3c2ea8e0859a7fdd1193f0085b82146b5e97c4
+GITHUB_COMMIT_ID=davidgiven:fe3c2ea8e0859a7fdd1193f0085b82146b5e97c4
+#GITHUB_COMMIT_ID=legumbre:1e7821633414d6f5f4e46d10c24d44ad3ebccaf5
+#GITHUB_COMMIT_ID=b-s-a:84dee8d88e4e599ed388827f7021f7e8d2f4e770
+GITHUB_COMMIT_SRC_TARBALL=$(strip \
+	$(if $(filter WilliamTowle:%,${GITHUB_COMMIT_ID}),${DOWNLOAD_DIR}/qemu-src/$(patsubst WilliamTowle:%,qemu-z80-%,${GITHUB_COMMIT_ID}).tar.gz,) \
+	$(if $(filter davidgiven:%,${GITHUB_COMMIT_ID}),${DOWNLOAD_DIR}/qemu-src/$(patsubst davidgiven:%,qemu-z80-%,${GITHUB_COMMIT_ID}).tar.gz,) \
+	$(if $(filter legumbre:%,${GITHUB_COMMIT_ID}),${DOWNLOAD_DIR}/qemu-src/$(patsubst legumbre:%,qemu-z80-%,${GITHUB_COMMIT_ID}).tar.gz,) \
+	$(if $(filter b-s-a:%,${GITHUB_COMMIT_ID}),${DOWNLOAD_DIR}/qemu-src/$(patsubst b-s-a:%,qemu-z80-%,${GITHUB_COMMIT_ID}).tar.gz,) \
+	)
+GITHUB_COMMIT_URL=$(strip \
+	$(if $(filter WilliamTowle:%,${GITHUB_COMMIT_ID}),https://github.com/$(subst :,/qemu-z80/archive/,${GITHUB_COMMIT_ID}).tar.gz,) \
+	$(if $(filter davidgiven:%,${GITHUB_COMMIT_ID}),https://github.com/$(subst :,/qemu-z80/archive/,${GITHUB_COMMIT_ID}).tar.gz,) \
+	$(if $(filter legumbre:%,${GITHUB_COMMIT_ID}),https://github.com/$(subst :,/qemu-z80/archive/,${GITHUB_COMMIT_ID}).tar.gz,) \
+	$(if $(filter b-s-a:%,${GITHUB_COMMIT_ID}),https://github.com/$(subst :,/qemu-z80/archive/,${GITHUB_COMMIT_ID}).tar.gz,) \
+	)
+
+.PHONY: download-z80-fork
+
+download-z80-fork: | ${DOWNLOAD_DIR}
+	@$(call download_file,${GITHUB_COMMIT_SRC_TARBALL},${GITHUB_COMMIT_URL})
+
+
+##
+
+.PHONY: download-spectrum-rom
+
+SPEC48_ROM_BINARY=${DOWNLOAD_DIR}/rom-images/spec48.rom
+SPEC48_ROM_URL=https://github.com/spectrumforeveryone/zx-roms/raw/refs/heads/main/spectrum16-48/$(notdir ${SPEC48_ROM_BINARY})
+SPEC48_ROM_CHECKSUM=4c42a2f075212361c3117015b107ff68
+
+
+download-spectrum-rom: | ${DOWNLOAD_DIR}
+	@$(call download_file,${SPEC48_ROM_BINARY},${SPEC48_ROM_URL})
+	@$(call verify_download,${SPEC48_ROM_BINARY},${SPEC48_ROM_CHECKSUM})
+
+
+##
+
+.PHONY: download-basic-roms
+
+BASIC_ROM_BASE_URL=https://github.com/BleuLlama/z80-machine/tree/master/prg/ROMs
+
+BASIC32_ROM_BINARY=${DOWNLOAD_DIR}/rom-images/basic32.rom
+BASIC32_ROM_URL=https://github.com/BleuLlama/z80-machine/raw/refs/heads/master/prg/ROMs/$(notdir ${BASIC32_ROM_BINARY})
+BASIC32_ROM_CHECKSUM=44dd750bb925a94fd01a07a4a6e0e456
+
+
+BASIC56_ROM_BINARY=${DOWNLOAD_DIR}/rom-images/basic56.rom
+BASIC56_ROM_URL=https://github.com/BleuLlama/z80-machine/raw/refs/heads/master/prg/ROMs/$(notdir ${BASIC56_ROM_BINARY})
+BASIC56_ROM_CHECKSUM=6434fcc4300b5e85eaffb5dab8d1cff4
+
+
+download-basic-roms: | ${DOWNLOAD_DIR}
+	@$(call download_file,${BASIC32_ROM_BINARY},${BASIC32_ROM_URL})
+	@$(call verify_download,${BASIC32_ROM_BINARY},${BASIC32_ROM_CHECKSUM})
+	@$(call download_file,${BASIC56_ROM_BINARY},${BASIC56_ROM_URL})
+	@$(call verify_download,${BASIC56_ROM_BINARY},${BASIC56_ROM_CHECKSUM})
+
+
+##
+
+.PHONY: help
+help:
+	@printf '%s: %s\n' $(firstword ${MAKEFILE_LIST}) 'configuration'
+	@printf '\t%s\n' "DOWNLOAD_DIR: ${DOWNLOAD_DIR}"
+	@echo
+	@printf '%s: %s\n' $(firstword ${MAKEFILE_LIST}) 'usage'
+	@printf '\t%s\n' "'download-upstream' - download QEmu tarball (current QEMU_VERSION ${QEMU_VERSION})"
+	@printf '\t%s\n' "'download-z80-fork' - download QEmu tarball (current GITHUB_COMMIT_ID ${GITHUB_COMMIT_ID})"
+	@printf '\t%s\n' "'download-basic-roms' - download basic32.rom, basic56.rom"
+	@printf '\t%s\n' "'download-spectrum-rom' - download ZX Spectrum ROM image"
+
+
+#
+
+.PHONY: clean
+clean:
+	@printf '%s: %s\n' "$(firstword ${MAKEFILE_LIST}) $@" 'Nothing to do'
+
+.PHONY: distclean
+distclean:
+	rm -rf ${DOWNLOAD_DIR}
