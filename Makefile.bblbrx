@@ -1,0 +1,63 @@
+#!/usr/bin/make
+
+
+.PHONY: default
+default: help
+
+
+##	configuration
+
+TOPLEV?=${CURDIR}
+
+ALL_BINARIES=bintest.bin ret.bin
+
+OUTPUT_DIR?=${CURDIR}
+
+ifneq (${TOOLCHAIN_DIR},)
+PATH:=${TOOLCHAIN_DIR}/bin:${PATH}
+endif
+
+
+##	convenience values
+
+nullstr:=
+space:=$(nullstr) $(nullstr)
+comma:=,
+
+
+##	build rules
+
+${OUTPUT_DIR}: ; @mkdir $@
+
+
+ALL_BINARY_TARGETS=$(patsubst %,${OUTPUT_DIR}/%,${ALL_BINARIES})
+
+${ALL_BINARY_TARGETS}: ${OUTPUT_DIR}/%.bin: \
+		${TOPLEV}/bblbrx/%.asm \
+		| ${OUTPUT_DIR}
+	z80asm $^ -o $@
+
+
+##
+
+.PHONY: all
+all: ${ALL_BINARY_TARGETS}
+
+#
+
+.PHONY: help
+help:
+	@printf '%s: %s\n' $(firstword ${MAKEFILE_LIST}) 'configuration'
+	@printf '\t%s\n' "ALL_BINARIES: ${ALL_BINARIES}"
+	@printf '\t%s\n' "TOOLCHAIN_DIR: $(if ${TOOLCHAIN_DIR},${TOOLCHAIN_DIR},unset${comma} using host tools only)"
+	@printf '\t%s\n' "OUTPUT_DIR: ${OUTPUT_DIR}$(if $(filter environment,$(origin OUTPUT_DIR)),,$(space)(default))"
+	@echo
+	@printf '%s: %s\n' $(firstword ${MAKEFILE_LIST}) 'usage'
+	@printf '\t%s\n' "'all' - build all binaries to \$$OUTPUT_DIR"
+
+
+#
+
+.PHONY: clean
+clean:
+	rm -f ${ALL_BINARIES}
