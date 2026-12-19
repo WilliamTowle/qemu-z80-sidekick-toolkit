@@ -1,0 +1,16 @@
+QEmu-z80 Sidekick Toolkit
+=========================
+
+Overview
+--------
+
+  This README accompanies the companion tools for qemu-z80 (Wiki:
+https://github.com/WilliamTowle/qemu-z80/wiki).
+
+  The qemu-z80 repository at
+https://github.com/WilliamTowle/qemu-z80 comprises various ports
+of the Z80 CPU support for QEmu (https://wiki.qemu.org/Features/Z80,
+http://repo.or.cz/w/qemu/z80.git) to more recent versions of QEmu
+(https://github.com/qemu/QEMU). It includes reference implementations
+of a Z80-based "Zaphod" board for qemu-system-z80 and a "BBLBRX"
+binary execution layer for qemu-z80.
