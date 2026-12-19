@@ -1,0 +1,52 @@
+Patching HOWTO
+==============
+
+
+  This directory makes a small number of patches based on early
+porting work available as reference material. These patches are
+based on QEmu 0.12.4, which is interesting for historical
+reasons due to the minimal dependencies of its feature set.
+
+  It is strongly advised that branches from
+https://github.com/WilliamTowle/qemu-z80 are also consulted.
+
+
+"Preview1" sample
+-----------------
+
+  The "preview1" patchset consists of three parts:
+
+	qemu-0.12.4+preview1-001-cpu.diff
+	qemu-0.12.4+preview1-002-skeleton.diff
+	qemu-0.12.4+preview1-003-hardware.diff
+
+  These should be applied in order to QEmu 0.12.4. A basic
+"zaphod" board implementation is available after the second patch,
+replaced by "zaphodpb" and "zaphoddev" in the third.
+
+
+"Preview2" sample
+-----------------
+
+  The "preview2" demonstration is a single patch to QEmu 0.12.4
+based on "preview1" but with a (slightly) more complete board
+implementation including support for interrupt handling used by
+the development board. This patch is:
+
+	qemu-0.12.4+preview2.diff
+
+
+Building
+--------
+
+  After applying patches, the 'configure' line for qemu-system-z80
+is:
+	./configure --target-list=z80-softmmu
+
+  ...then simply `make`. The sample "zaphod" board implementation
+can be run with:
+	z80-softmmu/qemu-system-z80 -M zaphod -kernel roms/tally.bin
+
+  Later implementations call the boards "zaphodpb" (the simple
+board with basic I/O), "zaphodgs" (advanced board with ACIA I/O),
+and "zaphoddev".
