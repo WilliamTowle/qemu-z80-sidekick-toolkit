@@ -14,3 +14,19 @@ http://repo.or.cz/w/qemu/z80.git) to more recent versions of QEmu
 (https://github.com/qemu/QEMU). It includes reference implementations
 of a Z80-based "Zaphod" board for qemu-system-z80 and a "BBLBRX"
 binary execution layer for qemu-z80.
+
+
+Toolkit Content
+---------------
+
+  The toolkit comprises:
+
+	zaphod, Makefile.zaphod - build system for zaphod board kernels
+
+	bblbrx, Makefile.zaphod - build system for BBLBRX binaries
+
+	Makefile.toolchain - build system for z80asm utility
+
+	Makefile.download-extra - for acquiring ROM images for testing
+
+	patches - sample modifications for QEmu 0.12.4
