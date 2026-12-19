@@ -1,0 +1,134 @@
+#!/usr/bin/make
+
+# qemu-z80 sidekick toolkit - toolchain build
+
+.PHONY: default
+default: help
+
+
+##	configuration
+
+TOPLEV?=${CURDIR}
+
+ENABLE_DOWNLOAD?=n
+OUTPUT_DIR?=${CURDIR}
+DOWNLOAD_DIR=${OUTPUT_DIR}/downloads
+STAGING_DIR?=${OUTPUT_DIR}/staging
+TOOLCHAIN_DIR?=${OUTPUT_DIR}/toolchain
+
+include Makefile.functions
+
+
+##	convenience values
+
+nullstr:=
+space:=$(nullstr) $(nullstr)
+
+
+##	packages
+
+##	z80asm assembler
+#	home: https://www.nongnu.org/z80asm/
+#	versions:
+#		available from v0.3, c. Oct 2004
+#		v1.8, released Apr 2011
+
+Z80ASM_VERSION?=1.8
+Z80ASM_SRC_TARBALL=${DOWNLOAD_DIR}/z/z80asm-${Z80ASM_VERSION}.tar.gz
+Z80ASM_SRC_URL=http://download.savannah.gnu.org/releases/z80asm/$(notdir ${Z80ASM_SRC_TARBALL})
+Z80ASM_SRC_CHECKSUM=4beb798d6fe2f89e62de36b4b4f87fad
+
+Z80ASM_SRC_TEMPDIR=${STAGING_DIR}/z80asm-${Z80ASM_VERSION}
+
+
+ifneq (${ENABLE_DOWNLOAD},y)
+${Z80ASM_SRC_TARBALL}:
+	@printf '%s: %s\n' "$(firstword ${MAKEFILE_LIST}) $@" 'ENABLE_DOWNLOAD not set, will not attempt network access' 1>&2
+	exit 1
+else
+${Z80ASM_SRC_TARBALL}: | ${DOWNLOAD_DIR}
+	@$(call download_file,${Z80ASM_SRC_TARBALL},${Z80ASM_SRC_URL})
+endif
+
+
+.PHONY: z80asm-extracted
+
+${Z80ASM_SRC_TEMPDIR}/VERSION: \
+		| ${STAGING_DIR}
+	@$(call verify_download,${Z80ASM_SRC_TARBALL},${Z80ASM_SRC_CHECKSUM})
+	zcat ${Z80ASM_SRC_TARBALL} | tar xvf - -C ${STAGING_DIR}
+
+z80asm-extracted: \
+		${Z80ASM_SRC_TARBALL} \
+		${Z80ASM_SRC_TEMPDIR}/VERSION
+
+
+.PHONY: z80asm-configured
+
+${Z80ASM_SRC_TEMPDIR}/Makefile.OLD:
+	cd ${Z80ASM_SRC_TEMPDIR} &&\
+	( [ -r Makefile.OLD ] || mv Makefile Makefile.OLD || exit 1 ) &&\
+	cat Makefile.OLD \
+		| sed 's%^CC%'${TOOLCHAIN_DIR}'%' \
+		> Makefile
+
+z80asm-configured: \
+		z80asm-extracted \
+		${Z80ASM_SRC_TEMPDIR}/Makefile.OLD
+
+
+.PHONY: z80asm-built
+
+${Z80ASM_SRC_TEMPDIR}/z80asm:
+	make -C ${Z80ASM_SRC_TEMPDIR}
+
+z80asm-built: \
+		z80asm-configured \
+		${Z80ASM_SRC_TEMPDIR}/z80asm
+
+
+.PHONY: z80asm-installed
+
+${TOOLCHAIN_DIR}/bin/z80asm:
+	cd ${Z80ASM_SRC_TEMPDIR} &&\
+	mkdir -p $(dir $@) &&\
+	cp ./z80asm $@
+
+z80asm-installed: \
+		z80asm-built \
+		${TOOLCHAIN_DIR}/bin/z80asm
+
+
+##
+
+${DOWNLOAD_DIR}: ; @mkdir -p $@
+${STAGING_DIR}: ; @mkdir -p $@
+${TOOLCHAIN_DIR}: ; @mkdir -p $@
+
+
+.PHONY: all
+all: z80asm-installed
+
+#
+
+.PHONY: help
+help:
+	@printf '%s: %s\n' $(firstword ${MAKEFILE_LIST}) 'configuration'
+	@printf '\t%s\n' "OUTPUT_DIR: ${OUTPUT_DIR}"
+	@printf '\t%s\n' "DOWNLOAD_DIR: $(patsubst ${OUTPUT_DIR}%,[OUTPUT_DIR]%,${DOWNLOAD_DIR})"
+	@printf '\t%s\n' "STAGING_DIR: $(patsubst ${OUTPUT_DIR}%,[OUTPUT_DIR]%,${STAGING_DIR})"
+	@printf '\t%s\n' "TOOLCHAIN_DIR: $(patsubst ${OUTPUT_DIR}%,[OUTPUT_DIR]%,${TOOLCHAIN_DIR})"
+	@printf '\t%s\n' "ENABLE_DOWNLOAD: ${ENABLE_DOWNLOAD}$(if $(filter n,${ENABLE_DOWNLOAD}),$(space)(enable to fetch source code))"
+	@echo
+	@printf '%s: %s\n' $(firstword ${MAKEFILE_LIST}) 'usage'
+	@printf '\t%s\n' "'all' - build all binaries to \$$OUTPUT_DIR"
+
+#
+
+.PHONY: clean
+clean:
+	rm -rf ${STAGING_DIR}
+
+.PHONY: distclean
+distclean: clean
+	rm -rf ${DOWNLOAD_DIR} ${TOOLCHAIN_DIR}
