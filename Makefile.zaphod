@@ -7,7 +7,7 @@ default: help
 
 ##	configuration
 
-TOPLEV?=${CURDIR}
+TOPLEV?=$(dir $(firstword ${MAKEFILE_LIST}))
 
 ALL_BINARIES=tally.bin zaphodtt.bin
 

@@ -4,14 +4,16 @@
 default: help
 
 
-TOPLEV?=${CURDIR}
+TOPLEV?=$(dir $(firstword ${MAKEFILE_LIST}))
 
-DOWNLOAD_DIR=${TOPLEV}/downloads
+OUTPUT_DIR?=${CURDIR}
+
+DOWNLOAD_DIR=${OUTPUT_DIR}/downloads
 
 ${DOWNLOAD_DIR}: ; @mkdir -p $@
 
 
-include Makefile.functions
+include ${TOPLEV}/Makefile.functions
 
 
 ##	Upstream QEmu [for PC]

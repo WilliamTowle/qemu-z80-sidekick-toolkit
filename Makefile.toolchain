@@ -8,7 +8,7 @@ default: help
 
 ##	configuration
 
-TOPLEV?=${CURDIR}
+TOPLEV?=$(dir $(firstword ${MAKEFILE_LIST}))
 
 ENABLE_DOWNLOAD?=n
 OUTPUT_DIR?=${CURDIR}
@@ -16,7 +16,7 @@ DOWNLOAD_DIR=${OUTPUT_DIR}/downloads
 STAGING_DIR?=${OUTPUT_DIR}/staging
 TOOLCHAIN_DIR?=${OUTPUT_DIR}/toolchain
 
-include Makefile.functions
+include ${TOPLEV}/Makefile.functions
 
 
 ##	convenience values
